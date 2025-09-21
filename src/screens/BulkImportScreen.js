@@ -1,4 +1,4 @@
-// src/screens/BulkImportScreen.js
+// src/screens/BulkImportScreen.js - Updated with Firebase
 import React, { useState } from "react";
 import {
   View,
@@ -11,6 +11,7 @@ import {
   Alert,
 } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import FirebaseService from "../services/FirebaseService";
 
 export default function BulkImportScreen({ navigation }) {
   const [importType, setImportType] = useState("subjects");
@@ -59,8 +60,8 @@ Khadija Salman,ST010,Class B,khadija.salman@email.com`,
       let existingData = [];
 
       if (importType === "subjects") {
-        const existingSubjects = await AsyncStorage.getItem("subjects");
-        existingData = existingSubjects ? JSON.parse(existingSubjects) : [];
+        // Get existing subjects from Firebase
+        existingData = await FirebaseService.getSubjects();
 
         lines.forEach((line, index) => {
           const parts = line.split(",").map((item) => item.trim());
@@ -78,10 +79,30 @@ Khadija Salman,ST010,Class B,khadija.salman@email.com`,
         });
 
         const allSubjects = [...existingData, ...processedData];
-        await AsyncStorage.setItem("subjects", JSON.stringify(allSubjects));
+
+        // Sync to Firebase
+        const result = await FirebaseService.syncSubjects(allSubjects);
+
+        if (result.success) {
+          Alert.alert(
+            "Success",
+            `Successfully imported and synced ${processedData.length} subjects to Firebase!`,
+            [
+              {
+                text: "OK",
+                onPress: () => {
+                  setTextData("");
+                  navigation.goBack();
+                },
+              },
+            ]
+          );
+        } else {
+          throw new Error("Firebase sync failed");
+        }
       } else if (importType === "students") {
-        const existingStudents = await AsyncStorage.getItem("students");
-        existingData = existingStudents ? JSON.parse(existingStudents) : [];
+        // Get existing students from Firebase
+        existingData = await FirebaseService.getStudents();
 
         lines.forEach((line, index) => {
           const parts = line.split(",").map((item) => item.trim());
@@ -99,24 +120,34 @@ Khadija Salman,ST010,Class B,khadija.salman@email.com`,
         });
 
         const allStudents = [...existingData, ...processedData];
-        await AsyncStorage.setItem("students", JSON.stringify(allStudents));
-      }
 
-      Alert.alert(
-        "Success",
-        `Successfully imported ${processedData.length} ${importType}!`,
-        [
-          {
-            text: "OK",
-            onPress: () => {
-              setTextData("");
-              navigation.goBack();
-            },
-          },
-        ]
-      );
+        // Sync to Firebase
+        const result = await FirebaseService.syncStudents(allStudents);
+
+        if (result.success) {
+          Alert.alert(
+            "Success",
+            `Successfully imported and synced ${processedData.length} students to Firebase!`,
+            [
+              {
+                text: "OK",
+                onPress: () => {
+                  setTextData("");
+                  navigation.goBack();
+                },
+              },
+            ]
+          );
+        } else {
+          throw new Error("Firebase sync failed");
+        }
+      }
     } catch (error) {
-      Alert.alert("Error", "Failed to import data. Please check the format.");
+      Alert.alert(
+        "Error",
+        "Failed to import and sync data. Please check your internet connection and try again.",
+        [{ text: "OK" }]
+      );
       console.log("Import error:", error);
     }
 
@@ -128,7 +159,7 @@ Khadija Salman,ST010,Class B,khadija.salman@email.com`,
       <ScrollView>
         <Text style={styles.title}>Bulk Import Data</Text>
         <Text style={styles.subtitle}>
-          Import multiple records at once using CSV format
+          Import data - syncs automatically to all devices via Firebase
         </Text>
 
         {/* Import Type Selection */}
@@ -215,8 +246,8 @@ Khadija Salman,ST010,Class B,khadija.salman@email.com`,
         >
           <Text style={styles.importButtonText}>
             {isLoading
-              ? "Importing..."
-              : `Import ${
+              ? "Importing & Syncing..."
+              : `Import & Sync ${
                   importType.charAt(0).toUpperCase() + importType.slice(1)
                 }`}
           </Text>
@@ -224,15 +255,15 @@ Khadija Salman,ST010,Class B,khadija.salman@email.com`,
 
         {/* Guidelines */}
         <View style={styles.guidelines}>
-          <Text style={styles.guidelineTitle}>Guidelines:</Text>
+          <Text style={styles.guidelineTitle}>Firebase Sync Notes:</Text>
           <Text style={styles.guidelineText}>
-            • Each line represents one record
+            • Data syncs automatically to cloud
           </Text>
           <Text style={styles.guidelineText}>
-            • Use commas to separate fields
+            • All devices will see this data
           </Text>
           <Text style={styles.guidelineText}>
-            • Empty lines will be ignored
+            • Works offline, syncs when connected
           </Text>
           <Text style={styles.guidelineText}>
             • Faculty codes: KS, MJ, JM, SH

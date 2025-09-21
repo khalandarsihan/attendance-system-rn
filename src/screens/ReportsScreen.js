@@ -1,4 +1,4 @@
-// src/screens/ReportsScreen.js
+// src/screens/ReportsScreen.js - Complete Firebase Version
 import React, { useState, useEffect } from "react";
 import {
   View,
@@ -10,7 +10,7 @@ import {
   RefreshControl,
   FlatList,
 } from "react-native";
-import AsyncStorage from "@react-native-async-storage/async-storage";
+import FirebaseService from "../services/FirebaseService";
 
 export default function ReportsScreen() {
   const [attendanceLogs, setAttendanceLogs] = useState([]);
@@ -19,23 +19,36 @@ export default function ReportsScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [selectedPeriod, setSelectedPeriod] = useState("week");
   const [selectedView, setSelectedView] = useState("overview");
+  const [isOnline, setIsOnline] = useState(true);
 
   useEffect(() => {
     loadReportData();
+
+    // Subscribe to real-time updates
+    const unsubscribe = FirebaseService.subscribeToAttendanceLogs((logs) => {
+      setAttendanceLogs(logs);
+    });
+
+    return () => {
+      if (unsubscribe) unsubscribe();
+    };
   }, []);
 
   const loadReportData = async () => {
     setRefreshing(true);
     try {
       const [logsData, studentsData, subjectsData] = await Promise.all([
-        AsyncStorage.getItem("attendanceLogs"),
-        AsyncStorage.getItem("students"),
-        AsyncStorage.getItem("subjects"),
+        FirebaseService.getAttendanceLogs(),
+        FirebaseService.getStudents(),
+        FirebaseService.getSubjects(),
       ]);
 
-      setAttendanceLogs(logsData ? JSON.parse(logsData) : []);
-      setStudents(studentsData ? JSON.parse(studentsData) : []);
-      setSubjects(subjectsData ? JSON.parse(subjectsData) : []);
+      setAttendanceLogs(logsData);
+      setStudents(studentsData);
+      setSubjects(subjectsData);
+
+      const connected = await FirebaseService.checkConnection();
+      setIsOnline(connected);
     } catch (error) {
       console.log("Error loading report data:", error);
     }
@@ -107,7 +120,6 @@ export default function ReportsScreen() {
       if (subjectStats[log.subjectId]) {
         subjectStats[log.subjectId].totalClasses++;
 
-        // Check for late starts
         if (log.startTime) {
           const startTime = new Date(log.startTime);
           const scheduledTime = log.scheduledTime;
@@ -190,7 +202,6 @@ export default function ReportsScreen() {
 
     return (
       <ScrollView>
-        {/* Overall Stats */}
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Overall Statistics</Text>
           <View style={styles.statsGrid}>
@@ -213,7 +224,6 @@ export default function ReportsScreen() {
           </View>
         </View>
 
-        {/* Recent Classes */}
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Recent Classes</Text>
           {getFilteredLogs()
@@ -353,6 +363,13 @@ export default function ReportsScreen() {
 
   return (
     <SafeAreaView style={styles.container}>
+      {/* Connection Status */}
+      <View style={styles.statusBar}>
+        <Text style={styles.statusText}>
+          {isOnline ? "🟢 Firebase Connected" : "🔴 Offline Mode"}
+        </Text>
+      </View>
+
       {/* Period Selector */}
       <View style={styles.periodSelector}>
         <TouchableOpacity
@@ -466,10 +483,9 @@ export default function ReportsScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: "#F5F5F5",
-  },
+  container: { flex: 1, backgroundColor: "#F5F5F5" },
+  statusBar: { backgroundColor: "#1565C0", padding: 8, alignItems: "center" },
+  statusText: { color: "white", fontSize: 12, fontWeight: "600" },
   periodSelector: {
     flexDirection: "row",
     backgroundColor: "white",
@@ -483,18 +499,9 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     alignItems: "center",
   },
-  selectedPeriod: {
-    backgroundColor: "#2E7D32",
-  },
-  periodText: {
-    fontSize: 14,
-    color: "#666",
-    fontWeight: "500",
-  },
-  selectedPeriodText: {
-    color: "white",
-    fontWeight: "600",
-  },
+  selectedPeriod: { backgroundColor: "#2E7D32" },
+  periodText: { fontSize: 14, color: "#666", fontWeight: "500" },
+  selectedPeriodText: { color: "white", fontWeight: "600" },
   viewSelector: {
     flexDirection: "row",
     backgroundColor: "white",
@@ -509,31 +516,17 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     alignItems: "center",
   },
-  selectedView: {
-    backgroundColor: "#2E7D32",
-  },
-  viewText: {
-    fontSize: 14,
-    color: "#666",
-    fontWeight: "500",
-  },
-  selectedViewText: {
-    color: "white",
-    fontWeight: "600",
-  },
-  section: {
-    margin: 16,
-  },
+  selectedView: { backgroundColor: "#2E7D32" },
+  viewText: { fontSize: 14, color: "#666", fontWeight: "500" },
+  selectedViewText: { color: "white", fontWeight: "600" },
+  section: { margin: 16 },
   sectionTitle: {
     fontSize: 18,
     fontWeight: "bold",
     color: "#333",
     marginBottom: 16,
   },
-  statsGrid: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-  },
+  statsGrid: { flexDirection: "row", justifyContent: "space-between" },
   statCard: {
     backgroundColor: "white",
     borderRadius: 12,
@@ -543,17 +536,8 @@ const styles = StyleSheet.create({
     marginHorizontal: 4,
     elevation: 2,
   },
-  statNumber: {
-    fontSize: 24,
-    fontWeight: "bold",
-    color: "#2E7D32",
-  },
-  statLabel: {
-    fontSize: 12,
-    color: "#666",
-    marginTop: 4,
-    textAlign: "center",
-  },
+  statNumber: { fontSize: 24, fontWeight: "bold", color: "#2E7D32" },
+  statLabel: { fontSize: 12, color: "#666", marginTop: 4, textAlign: "center" },
   recentClassCard: {
     backgroundColor: "white",
     borderRadius: 12,
@@ -566,26 +550,10 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
   },
-  className: {
-    fontSize: 16,
-    fontWeight: "600",
-    color: "#333",
-    flex: 1,
-  },
-  classDate: {
-    fontSize: 14,
-    color: "#2E7D32",
-  },
-  classDetails: {
-    fontSize: 14,
-    color: "#666",
-    marginTop: 4,
-  },
-  classStats: {
-    fontSize: 14,
-    color: "#666",
-    marginTop: 4,
-  },
+  className: { fontSize: 16, fontWeight: "600", color: "#333", flex: 1 },
+  classDate: { fontSize: 14, color: "#2E7D32" },
+  classDetails: { fontSize: 14, color: "#666", marginTop: 4 },
+  classStats: { fontSize: 14, color: "#666", marginTop: 4 },
   subjectStatCard: {
     backgroundColor: "white",
     borderRadius: 12,
@@ -599,22 +567,9 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
   },
-  subjectStatName: {
-    fontSize: 16,
-    fontWeight: "600",
-    color: "#333",
-    flex: 1,
-  },
-  subjectStatPercentage: {
-    fontSize: 18,
-    fontWeight: "bold",
-    color: "#2E7D32",
-  },
-  subjectStatDetails: {
-    fontSize: 14,
-    color: "#666",
-    marginTop: 4,
-  },
+  subjectStatName: { fontSize: 16, fontWeight: "600", color: "#333", flex: 1 },
+  subjectStatPercentage: { fontSize: 18, fontWeight: "bold", color: "#2E7D32" },
+  subjectStatDetails: { fontSize: 14, color: "#666", marginTop: 4 },
   subjectStatInfo: {
     fontSize: 14,
     color: "#666",
@@ -627,10 +582,7 @@ const styles = StyleSheet.create({
     borderRadius: 3,
     overflow: "hidden",
   },
-  progressFill: {
-    height: "100%",
-    borderRadius: 3,
-  },
+  progressFill: { height: "100%", borderRadius: 3 },
   studentStatCard: {
     backgroundColor: "white",
     borderRadius: 12,
@@ -644,27 +596,10 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
   },
-  studentStatName: {
-    fontSize: 16,
-    fontWeight: "600",
-    color: "#333",
-    flex: 1,
-  },
-  studentStatPercentage: {
-    fontSize: 18,
-    fontWeight: "bold",
-    color: "#2E7D32",
-  },
-  studentStatDetails: {
-    fontSize: 14,
-    color: "#666",
-    marginTop: 4,
-  },
-  studentStatInfo: {
-    fontSize: 14,
-    color: "#666",
-    marginTop: 4,
-  },
+  studentStatName: { fontSize: 16, fontWeight: "600", color: "#333", flex: 1 },
+  studentStatPercentage: { fontSize: 18, fontWeight: "bold", color: "#2E7D32" },
+  studentStatDetails: { fontSize: 14, color: "#666", marginTop: 4 },
+  studentStatInfo: { fontSize: 14, color: "#666", marginTop: 4 },
   studentStatTotal: {
     fontSize: 14,
     color: "#666",

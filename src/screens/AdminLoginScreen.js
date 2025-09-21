@@ -1,5 +1,5 @@
-// src/screens/AdminLoginScreen.js - Production Version (No External Dependencies)
-import React, { useState } from "react";
+// src/screens/AdminLoginScreen.js - Firebase Version with Connection Check
+import React, { useState, useEffect } from "react";
 import {
   View,
   Text,
@@ -10,19 +10,28 @@ import {
   Alert,
 } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import FirebaseService from "../services/FirebaseService";
 
 export default function AdminLoginScreen({ navigation }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+  const [isOnline, setIsOnline] = useState(null);
 
-  // PRODUCTION CREDENTIALS - CHANGE THESE IMMEDIATELY!
-  const adminCredentials = {
-    username: "admin",
-    password: "chikaka9", // Use a strong password
+  useEffect(() => {
+    checkFirebaseConnection();
+  }, []);
+
+  const checkFirebaseConnection = async () => {
+    const connected = await FirebaseService.checkConnection();
+    setIsOnline(connected);
   };
 
-  // Simple session management
+  const adminCredentials = {
+    username: "admin",
+    password: "chikaka9",
+  };
+
   const createAdminSession = async () => {
     const sessionData = {
       role: "admin",
@@ -30,7 +39,7 @@ export default function AdminLoginScreen({ navigation }) {
       loginTime: new Date().toISOString(),
       sessionId:
         Date.now().toString() + Math.random().toString(36).substr(2, 9),
-      expiresAt: new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString(), // 8 hours
+      expiresAt: new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString(),
     };
 
     await AsyncStorage.setItem("adminSession", JSON.stringify(sessionData));
@@ -45,7 +54,6 @@ export default function AdminLoginScreen({ navigation }) {
 
     setIsLoading(true);
 
-    // Simple credential check
     if (
       username.trim() === adminCredentials.username &&
       password === adminCredentials.password
@@ -53,12 +61,26 @@ export default function AdminLoginScreen({ navigation }) {
       try {
         await createAdminSession();
 
-        Alert.alert("Login Successful", "Welcome to TechEthica Admin Panel", [
-          {
-            text: "Continue",
-            onPress: () => navigation.replace("AdminPanel"),
-          },
-        ]);
+        // Check Firebase and sync data
+        const connected = await FirebaseService.checkConnection();
+
+        if (connected) {
+          // Sync any pending local data to Firebase
+          await FirebaseService.syncPendingData();
+        }
+
+        Alert.alert(
+          "Login Successful",
+          connected
+            ? "Welcome to TechEthica Admin Panel\n✅ Firebase Connected"
+            : "Welcome to TechEthica Admin Panel\n⚠️ Offline Mode (Will sync when online)",
+          [
+            {
+              text: "Continue",
+              onPress: () => navigation.replace("AdminPanel"),
+            },
+          ]
+        );
       } catch (error) {
         Alert.alert("Error", "Failed to create session. Please try again.");
       }
@@ -78,6 +100,19 @@ export default function AdminLoginScreen({ navigation }) {
         <Text style={styles.title}>TechEthica</Text>
         <Text style={styles.subtitle}>Admin Panel</Text>
         <Text style={styles.tagline}>Sunnah & Science Research Labs</Text>
+
+        {isOnline !== null && (
+          <View style={styles.statusBadge}>
+            <Text
+              style={[
+                styles.statusText,
+                isOnline ? styles.onlineText : styles.offlineText,
+              ]}
+            >
+              {isOnline ? "🟢 Firebase Connected" : "🔴 Offline Mode"}
+            </Text>
+          </View>
+        )}
       </View>
 
       <View style={styles.loginForm}>
@@ -122,6 +157,7 @@ export default function AdminLoginScreen({ navigation }) {
 
       <View style={styles.footer}>
         <Text style={styles.footerText}>TechEthica Management System v2.0</Text>
+        <Text style={styles.footerSubtext}>Firebase Cloud Sync Enabled</Text>
         <Text style={styles.footerSubtext}>
           Contact administrator for access credentials
         </Text>
@@ -131,36 +167,27 @@ export default function AdminLoginScreen({ navigation }) {
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: "#F5F5F5",
-  },
-  header: {
-    backgroundColor: "#1565C0", // Admin blue
-    padding: 40,
-    alignItems: "center",
-  },
-  title: {
-    fontSize: 32,
-    fontWeight: "bold",
-    color: "white",
-  },
-  subtitle: {
-    fontSize: 20,
-    color: "#BBDEFB",
-    marginTop: 8,
-  },
+  container: { flex: 1, backgroundColor: "#F5F5F5" },
+  header: { backgroundColor: "#1565C0", padding: 40, alignItems: "center" },
+  title: { fontSize: 32, fontWeight: "bold", color: "white" },
+  subtitle: { fontSize: 20, color: "#BBDEFB", marginTop: 8 },
   tagline: {
     fontSize: 14,
     color: "#90CAF9",
     fontStyle: "italic",
     marginTop: 4,
   },
-  loginForm: {
-    flex: 1,
-    padding: 32,
-    justifyContent: "center",
+  statusBadge: {
+    marginTop: 12,
+    backgroundColor: "rgba(255, 255, 255, 0.2)",
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 12,
   },
+  statusText: { fontSize: 12, fontWeight: "600" },
+  onlineText: { color: "#4CAF50" },
+  offlineText: { color: "#FF9800" },
+  loginForm: { flex: 1, padding: 32, justifyContent: "center" },
   formTitle: {
     fontSize: 24,
     fontWeight: "bold",
@@ -178,10 +205,7 @@ const styles = StyleSheet.create({
     borderColor: "#DDD",
     elevation: 2,
     shadowColor: "#000",
-    shadowOffset: {
-      width: 0,
-      height: 1,
-    },
+    shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.22,
     shadowRadius: 2.22,
   },
@@ -193,21 +217,12 @@ const styles = StyleSheet.create({
     marginTop: 16,
     elevation: 3,
     shadowColor: "#000",
-    shadowOffset: {
-      width: 0,
-      height: 1,
-    },
+    shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.22,
     shadowRadius: 2.22,
   },
-  disabledButton: {
-    backgroundColor: "#AAA",
-  },
-  loginButtonText: {
-    color: "white",
-    fontSize: 18,
-    fontWeight: "bold",
-  },
+  disabledButton: { backgroundColor: "#AAA" },
+  loginButtonText: { color: "white", fontSize: 18, fontWeight: "bold" },
   teacherButton: {
     backgroundColor: "#2E7D32",
     padding: 12,
@@ -215,25 +230,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
     marginTop: 24,
   },
-  adminButton: {
-    backgroundColor: "#607D8B",
-    padding: 12,
-    borderRadius: 8,
-    alignItems: "center",
-    marginTop: 24,
-  },
-  teacherButtonText: {
-    color: "white",
-    fontSize: 16,
-  },
-  adminButtonText: {
-    color: "white",
-    fontSize: 16,
-  },
-  footer: {
-    padding: 16,
-    alignItems: "center",
-  },
+  teacherButtonText: { color: "white", fontSize: 16 },
+  footer: { padding: 16, alignItems: "center" },
   footerText: {
     color: "#666",
     fontSize: 12,

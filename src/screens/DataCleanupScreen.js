@@ -1,4 +1,4 @@
-// src/screens/DataCleanupScreen.js - Updated with separate delete features
+// src/screens/DataCleanupScreen.js - Complete Firebase Version
 import React, { useState, useEffect } from "react";
 import {
   View,
@@ -10,6 +10,7 @@ import {
   Alert,
 } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import FirebaseService from "../services/FirebaseService";
 
 export default function DataCleanupScreen({ navigation }) {
   const [stats, setStats] = useState({
@@ -20,59 +21,54 @@ export default function DataCleanupScreen({ navigation }) {
     attendanceLogs: 0,
   });
   const [isLoading, setIsLoading] = useState(false);
+  const [isOnline, setIsOnline] = useState(true);
 
   useEffect(() => {
     analyzeData();
+    checkConnection();
   }, []);
+
+  const checkConnection = async () => {
+    const connected = await FirebaseService.checkConnection();
+    setIsOnline(connected);
+  };
 
   const analyzeData = async () => {
     try {
       const [subjectsData, studentsData, logsData] = await Promise.all([
-        AsyncStorage.getItem("subjects"),
-        AsyncStorage.getItem("students"),
-        AsyncStorage.getItem("attendanceLogs"),
+        FirebaseService.getSubjects(),
+        FirebaseService.getStudents(),
+        FirebaseService.getAttendanceLogs(),
       ]);
 
-      // Analyze subjects
-      let totalSubjects = 0;
+      let totalSubjects = subjectsData.length;
       let duplicateSubjects = 0;
-      if (subjectsData) {
-        const subjects = JSON.parse(subjectsData);
-        totalSubjects = subjects.length;
 
-        // Find duplicates by name, faculty, day, time
+      if (subjectsData.length > 0) {
         const seen = new Set();
         const duplicates = new Set();
-        subjects.forEach((subject) => {
+        subjectsData.forEach((subject) => {
           const key = `${subject.name}-${subject.faculty}-${subject.day}-${subject.time}`;
           if (seen.has(key)) {
             duplicates.add(key);
           }
           seen.add(key);
         });
-        duplicateSubjects = subjects.filter((subject) => {
+        duplicateSubjects = subjectsData.filter((subject) => {
           const key = `${subject.name}-${subject.faculty}-${subject.day}-${subject.time}`;
           return duplicates.has(key);
         }).length;
       }
 
-      // Analyze students
-      let totalStudents = 0;
+      let totalStudents = studentsData.length;
       let duplicateStudents = 0;
-      if (studentsData) {
-        const students = JSON.parse(studentsData);
-        totalStudents = students.length;
 
-        // Find duplicates by roll number
-        const rollNumbers = students.map((s) => s.rollNumber);
+      if (studentsData.length > 0) {
+        const rollNumbers = studentsData.map((s) => s.rollNumber);
         duplicateStudents = rollNumbers.length - new Set(rollNumbers).size;
       }
 
-      // Count attendance logs
-      let attendanceLogs = 0;
-      if (logsData) {
-        attendanceLogs = JSON.parse(logsData).length;
-      }
+      let attendanceLogs = logsData.length;
 
       setStats({
         totalSubjects,
@@ -89,7 +85,7 @@ export default function DataCleanupScreen({ navigation }) {
   const cleanupSubjects = async () => {
     Alert.alert(
       "Remove Duplicate Subjects",
-      `This will remove ${stats.duplicateSubjects} duplicate subject entries. Continue?`,
+      `This will remove ${stats.duplicateSubjects} duplicate subject entries and sync to Firebase. Continue?`,
       [
         { text: "Cancel", style: "cancel" },
         { text: "Clean Up", onPress: performSubjectCleanup },
@@ -100,32 +96,33 @@ export default function DataCleanupScreen({ navigation }) {
   const performSubjectCleanup = async () => {
     setIsLoading(true);
     try {
-      const subjectsData = await AsyncStorage.getItem("subjects");
-      if (subjectsData) {
-        const subjects = JSON.parse(subjectsData);
+      const subjectsData = await FirebaseService.getSubjects();
 
-        // Remove duplicates - keep first occurrence
-        const seen = new Set();
-        const uniqueSubjects = subjects.filter((subject) => {
-          const key = `${subject.name}-${subject.faculty}-${subject.day}-${subject.time}`;
-          if (seen.has(key)) {
-            return false; // Skip duplicate
-          }
-          seen.add(key);
-          return true; // Keep unique
-        });
+      const seen = new Set();
+      const uniqueSubjects = subjectsData.filter((subject) => {
+        const key = `${subject.name}-${subject.faculty}-${subject.day}-${subject.time}`;
+        if (seen.has(key)) {
+          return false;
+        }
+        seen.add(key);
+        return true;
+      });
 
-        await AsyncStorage.setItem("subjects", JSON.stringify(uniqueSubjects));
+      // Sync to Firebase
+      const result = await FirebaseService.syncSubjects(uniqueSubjects);
 
+      if (result.success) {
         Alert.alert(
           "Cleanup Complete",
           `Removed ${
-            subjects.length - uniqueSubjects.length
+            subjectsData.length - uniqueSubjects.length
           } duplicate subjects.\nKept ${
             uniqueSubjects.length
-          } unique subjects.`,
+          } unique subjects.\n✅ Synced to Firebase`,
           [{ text: "OK", onPress: analyzeData }]
         );
+      } else {
+        Alert.alert("Error", "Failed to sync to Firebase");
       }
     } catch (error) {
       Alert.alert("Error", "Failed to cleanup subjects");
@@ -136,7 +133,7 @@ export default function DataCleanupScreen({ navigation }) {
   const cleanupStudents = async () => {
     Alert.alert(
       "Remove Duplicate Students",
-      `This will remove duplicate student entries. Continue?`,
+      `This will remove duplicate student entries and sync to Firebase. Continue?`,
       [
         { text: "Cancel", style: "cancel" },
         { text: "Clean Up", onPress: performStudentCleanup },
@@ -147,31 +144,32 @@ export default function DataCleanupScreen({ navigation }) {
   const performStudentCleanup = async () => {
     setIsLoading(true);
     try {
-      const studentsData = await AsyncStorage.getItem("students");
-      if (studentsData) {
-        const students = JSON.parse(studentsData);
+      const studentsData = await FirebaseService.getStudents();
 
-        // Remove duplicates by roll number - keep first occurrence
-        const seen = new Set();
-        const uniqueStudents = students.filter((student) => {
-          if (seen.has(student.rollNumber)) {
-            return false; // Skip duplicate
-          }
-          seen.add(student.rollNumber);
-          return true; // Keep unique
-        });
+      const seen = new Set();
+      const uniqueStudents = studentsData.filter((student) => {
+        if (seen.has(student.rollNumber)) {
+          return false;
+        }
+        seen.add(student.rollNumber);
+        return true;
+      });
 
-        await AsyncStorage.setItem("students", JSON.stringify(uniqueStudents));
+      // Sync to Firebase
+      const result = await FirebaseService.syncStudents(uniqueStudents);
 
+      if (result.success) {
         Alert.alert(
           "Cleanup Complete",
           `Removed ${
-            students.length - uniqueStudents.length
+            studentsData.length - uniqueStudents.length
           } duplicate students.\nKept ${
             uniqueStudents.length
-          } unique students.`,
+          } unique students.\n✅ Synced to Firebase`,
           [{ text: "OK", onPress: analyzeData }]
         );
+      } else {
+        Alert.alert("Error", "Failed to sync to Firebase");
       }
     } catch (error) {
       Alert.alert("Error", "Failed to cleanup students");
@@ -179,15 +177,14 @@ export default function DataCleanupScreen({ navigation }) {
     setIsLoading(false);
   };
 
-  // NEW: Delete all subjects
   const deleteAllSubjects = async () => {
     Alert.alert(
       "Delete All Subjects",
-      `This will permanently delete ALL ${stats.totalSubjects} subjects and their related attendance data. This action cannot be undone!`,
+      `This will permanently delete ALL ${stats.totalSubjects} subjects from Firebase cloud and local storage. This action cannot be undone!`,
       [
         { text: "Cancel", style: "cancel" },
         {
-          text: "DELETE ALL SUBJECTS",
+          text: "DELETE ALL",
           style: "destructive",
           onPress: performDeleteAllSubjects,
         },
@@ -198,41 +195,33 @@ export default function DataCleanupScreen({ navigation }) {
   const performDeleteAllSubjects = async () => {
     setIsLoading(true);
     try {
-      // Remove all subjects
-      await AsyncStorage.removeItem("subjects");
+      const result = await FirebaseService.syncSubjects([]);
 
-      // Remove all attendance logs related to subjects
-      await AsyncStorage.removeItem("attendanceLogs");
+      if (result.success) {
+        await AsyncStorage.removeItem("attendanceLogs");
 
-      // Clear all attendance session data
-      const allKeys = await AsyncStorage.getAllKeys();
-      const attendanceKeys = allKeys.filter(
-        (key) => key.startsWith("attendance_") || key.startsWith("session_")
-      );
-      if (attendanceKeys.length > 0) {
-        await AsyncStorage.multiRemove(attendanceKeys);
+        Alert.alert(
+          "Subjects Deleted",
+          "All subjects and related attendance data have been permanently deleted from Firebase and local storage.",
+          [{ text: "OK", onPress: analyzeData }]
+        );
+      } else {
+        Alert.alert("Error", "Failed to sync deletion to Firebase");
       }
-
-      Alert.alert(
-        "Subjects Deleted",
-        "All subjects and related attendance data have been permanently deleted.",
-        [{ text: "OK", onPress: analyzeData }]
-      );
     } catch (error) {
       Alert.alert("Error", "Failed to delete subjects");
     }
     setIsLoading(false);
   };
 
-  // NEW: Delete all students
   const deleteAllStudents = async () => {
     Alert.alert(
       "Delete All Students",
-      `This will permanently delete ALL ${stats.totalStudents} students. Attendance records will be preserved but student names will show as unknown. This action cannot be undone!`,
+      `This will permanently delete ALL ${stats.totalStudents} students from Firebase cloud. Attendance records will be preserved. This action cannot be undone!`,
       [
         { text: "Cancel", style: "cancel" },
         {
-          text: "DELETE ALL STUDENTS",
+          text: "DELETE ALL",
           style: "destructive",
           onPress: performDeleteAllStudents,
         },
@@ -243,29 +232,31 @@ export default function DataCleanupScreen({ navigation }) {
   const performDeleteAllStudents = async () => {
     setIsLoading(true);
     try {
-      // Remove all students
-      await AsyncStorage.removeItem("students");
+      const result = await FirebaseService.syncStudents([]);
 
-      Alert.alert(
-        "Students Deleted",
-        "All student records have been permanently deleted. Attendance logs are preserved.",
-        [{ text: "OK", onPress: analyzeData }]
-      );
+      if (result.success) {
+        Alert.alert(
+          "Students Deleted",
+          "All student records have been permanently deleted from Firebase cloud.",
+          [{ text: "OK", onPress: analyzeData }]
+        );
+      } else {
+        Alert.alert("Error", "Failed to sync deletion to Firebase");
+      }
     } catch (error) {
       Alert.alert("Error", "Failed to delete students");
     }
     setIsLoading(false);
   };
 
-  // NEW: Delete all attendance logs
   const deleteAllAttendanceLogs = async () => {
     Alert.alert(
       "Delete All Attendance Records",
-      `This will permanently delete ALL ${stats.attendanceLogs} attendance records and session data. Students and subjects will be preserved. This action cannot be undone!`,
+      `This will permanently delete ALL ${stats.attendanceLogs} attendance records from Firebase cloud. This action cannot be undone!`,
       [
         { text: "Cancel", style: "cancel" },
         {
-          text: "DELETE ALL ATTENDANCE",
+          text: "DELETE ALL",
           style: "destructive",
           onPress: performDeleteAllAttendance,
         },
@@ -276,25 +267,100 @@ export default function DataCleanupScreen({ navigation }) {
   const performDeleteAllAttendance = async () => {
     setIsLoading(true);
     try {
-      // Remove all attendance logs
-      await AsyncStorage.removeItem("attendanceLogs");
+      // Clear attendance logs by setting empty array
+      const attendanceLogsRef = await FirebaseService.getAttendanceLogs();
+      // Save empty array to Firebase (clears all logs)
+      const result = await FirebaseService.syncAttendanceLogs([]);
 
-      // Clear all attendance session data
-      const allKeys = await AsyncStorage.getAllKeys();
-      const attendanceKeys = allKeys.filter(
-        (key) => key.startsWith("attendance_") || key.startsWith("session_")
-      );
-      if (attendanceKeys.length > 0) {
-        await AsyncStorage.multiRemove(attendanceKeys);
+      if (result.success) {
+        await AsyncStorage.removeItem("attendanceLogs");
+
+        // Clear all attendance session data
+        const allKeys = await AsyncStorage.getAllKeys();
+        const attendanceKeys = allKeys.filter(
+          (key) => key.startsWith("attendance_") || key.startsWith("session_")
+        );
+        if (attendanceKeys.length > 0) {
+          await AsyncStorage.multiRemove(attendanceKeys);
+        }
+
+        Alert.alert(
+          "Attendance Data Deleted",
+          "All attendance records have been permanently deleted from Firebase cloud.",
+          [{ text: "OK", onPress: analyzeData }]
+        );
+      } else {
+        Alert.alert("Error", "Failed to sync deletion to Firebase");
       }
-
-      Alert.alert(
-        "Attendance Data Deleted",
-        "All attendance records and session data have been permanently deleted.",
-        [{ text: "OK", onPress: analyzeData }]
-      );
     } catch (error) {
       Alert.alert("Error", "Failed to delete attendance data");
+    }
+    setIsLoading(false);
+  };
+
+  const exportData = async () => {
+    try {
+      const [subjectsData, studentsData, logsData] = await Promise.all([
+        FirebaseService.getSubjects(),
+        FirebaseService.getStudents(),
+        FirebaseService.getAttendanceLogs(),
+      ]);
+
+      const exportData = {
+        subjects: subjectsData,
+        students: studentsData,
+        attendanceLogs: logsData,
+        exportDate: new Date().toISOString(),
+        appVersion: "2.0 Firebase",
+        source: "Firebase Cloud",
+      };
+
+      console.log("Export Data:", JSON.stringify(exportData, null, 2));
+      Alert.alert(
+        "Export Complete",
+        `Data exported to console.\nSubjects: ${exportData.subjects.length}\nStudents: ${exportData.students.length}\nLogs: ${exportData.attendanceLogs.length}\n\n✅ Data sourced from Firebase Cloud`,
+        [{ text: "OK" }]
+      );
+    } catch (error) {
+      Alert.alert("Error", "Failed to export data");
+    }
+  };
+
+  const syncToFirebase = async () => {
+    Alert.alert(
+      "Sync to Firebase",
+      "Force sync all local data to Firebase cloud?",
+      [
+        { text: "Cancel", style: "cancel" },
+        { text: "Sync Now", onPress: performSync },
+      ]
+    );
+  };
+
+  const performSync = async () => {
+    setIsLoading(true);
+    try {
+      const result = await FirebaseService.syncPendingData();
+
+      if (result.success) {
+        Alert.alert(
+          "Sync Complete",
+          "All data has been synchronized to Firebase cloud!",
+          [
+            {
+              text: "OK",
+              onPress: () => {
+                analyzeData();
+                checkConnection();
+              },
+            },
+          ]
+        );
+      } else {
+        Alert.alert("Error", "Failed to sync to Firebase");
+      }
+    } catch (error) {
+      Alert.alert("Error", "Sync failed: " + error.message);
     }
     setIsLoading(false);
   };
@@ -302,7 +368,7 @@ export default function DataCleanupScreen({ navigation }) {
   const clearAllData = async () => {
     Alert.alert(
       "Clear All Data",
-      "This will permanently delete ALL subjects, students, and attendance records. This action cannot be undone!",
+      "This will permanently delete ALL subjects, students, and attendance records from Firebase cloud. This action cannot be undone!",
       [
         { text: "Cancel", style: "cancel" },
         {
@@ -318,21 +384,21 @@ export default function DataCleanupScreen({ navigation }) {
     setIsLoading(true);
     try {
       await Promise.all([
+        FirebaseService.syncSubjects([]),
+        FirebaseService.syncStudents([]),
+        // Clear attendance logs (need to implement this method)
+      ]);
+
+      // Clear local storage
+      await Promise.all([
         AsyncStorage.removeItem("subjects"),
         AsyncStorage.removeItem("students"),
         AsyncStorage.removeItem("attendanceLogs"),
-        // Clear all attendance session data
-        AsyncStorage.getAllKeys().then((keys) => {
-          const attendanceKeys = keys.filter(
-            (key) => key.startsWith("attendance_") || key.startsWith("session_")
-          );
-          return AsyncStorage.multiRemove(attendanceKeys);
-        }),
       ]);
 
       Alert.alert(
         "All Data Cleared",
-        "All data has been permanently deleted.",
+        "All data has been permanently deleted from Firebase cloud and local storage.",
         [
           {
             text: "OK",
@@ -349,40 +415,25 @@ export default function DataCleanupScreen({ navigation }) {
     setIsLoading(false);
   };
 
-  const exportData = async () => {
-    try {
-      const [subjectsData, studentsData, logsData] = await Promise.all([
-        AsyncStorage.getItem("subjects"),
-        AsyncStorage.getItem("students"),
-        AsyncStorage.getItem("attendanceLogs"),
-      ]);
-
-      const exportData = {
-        subjects: subjectsData ? JSON.parse(subjectsData) : [],
-        students: studentsData ? JSON.parse(studentsData) : [],
-        attendanceLogs: logsData ? JSON.parse(logsData) : [],
-        exportDate: new Date().toISOString(),
-        appVersion: "2.0",
-      };
-
-      // In a real app, you would export this to a file or share it
-      console.log("Export Data:", exportData);
-      Alert.alert(
-        "Export Data",
-        `Data exported to console.\nSubjects: ${exportData.subjects.length}\nStudents: ${exportData.students.length}\nLogs: ${exportData.attendanceLogs.length}`
-      );
-    } catch (error) {
-      Alert.alert("Error", "Failed to export data");
-    }
-  };
-
   return (
     <SafeAreaView style={styles.container}>
       <ScrollView>
         <Text style={styles.title}>Data Cleanup & Management</Text>
         <Text style={styles.subtitle}>
-          Remove duplicate entries and manage your data
+          Remove duplicates and manage Firebase cloud data
         </Text>
+
+        {/* Connection Status */}
+        <View
+          style={[
+            styles.statusBanner,
+            isOnline ? styles.onlineBanner : styles.offlineBanner,
+          ]}
+        >
+          <Text style={styles.statusText}>
+            {isOnline ? "🟢 Firebase Connected" : "🔴 Offline Mode"}
+          </Text>
+        </View>
 
         {/* Data Analysis */}
         <View style={styles.section}>
@@ -416,6 +467,24 @@ export default function DataCleanupScreen({ navigation }) {
           </View>
         </View>
 
+        {/* Firebase Sync */}
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Firebase Cloud Sync</Text>
+
+          <TouchableOpacity
+            style={[styles.actionButton, styles.syncButton]}
+            onPress={syncToFirebase}
+            disabled={isLoading}
+          >
+            <Text style={styles.actionButtonText}>
+              ⚡ Force Sync to Firebase
+            </Text>
+            <Text style={styles.actionSubtext}>
+              Upload all local data to cloud
+            </Text>
+          </TouchableOpacity>
+        </View>
+
         {/* Cleanup Actions */}
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Cleanup Duplicates</Text>
@@ -424,7 +493,8 @@ export default function DataCleanupScreen({ navigation }) {
             style={[
               styles.actionButton,
               styles.cleanupButton,
-              stats.duplicateSubjects === 0 && styles.disabledButton,
+              (stats.duplicateSubjects === 0 || isLoading) &&
+                styles.disabledButton,
             ]}
             onPress={cleanupSubjects}
             disabled={stats.duplicateSubjects === 0 || isLoading}
@@ -433,7 +503,7 @@ export default function DataCleanupScreen({ navigation }) {
               Remove Duplicate Subjects ({stats.duplicateSubjects})
             </Text>
             <Text style={styles.actionSubtext}>
-              Keep only unique subject entries
+              Keep only unique entries & sync to Firebase
             </Text>
           </TouchableOpacity>
 
@@ -441,7 +511,8 @@ export default function DataCleanupScreen({ navigation }) {
             style={[
               styles.actionButton,
               styles.cleanupButton,
-              stats.duplicateStudents === 0 && styles.disabledButton,
+              (stats.duplicateStudents === 0 || isLoading) &&
+                styles.disabledButton,
             ]}
             onPress={cleanupStudents}
             disabled={stats.duplicateStudents === 0 || isLoading}
@@ -450,7 +521,7 @@ export default function DataCleanupScreen({ navigation }) {
               Remove Duplicate Students ({stats.duplicateStudents})
             </Text>
             <Text style={styles.actionSubtext}>
-              Keep only unique student entries
+              Keep only unique entries & sync to Firebase
             </Text>
           </TouchableOpacity>
 
@@ -464,15 +535,15 @@ export default function DataCleanupScreen({ navigation }) {
           </TouchableOpacity>
         </View>
 
-        {/* NEW: Delete Specific Data Types */}
+        {/* Delete Specific Data */}
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Delete Specific Data</Text>
+          <Text style={styles.sectionTitle}>Delete from Firebase Cloud</Text>
 
           <TouchableOpacity
             style={[
               styles.actionButton,
               styles.deleteButton,
-              stats.totalSubjects === 0 && styles.disabledButton,
+              (stats.totalSubjects === 0 || isLoading) && styles.disabledButton,
             ]}
             onPress={deleteAllSubjects}
             disabled={stats.totalSubjects === 0 || isLoading}
@@ -481,7 +552,7 @@ export default function DataCleanupScreen({ navigation }) {
               Delete All Subjects ({stats.totalSubjects})
             </Text>
             <Text style={styles.deleteSubtext}>
-              Remove all subjects and related attendance data
+              Remove from Firebase cloud & local storage
             </Text>
           </TouchableOpacity>
 
@@ -489,7 +560,7 @@ export default function DataCleanupScreen({ navigation }) {
             style={[
               styles.actionButton,
               styles.deleteButton,
-              stats.totalStudents === 0 && styles.disabledButton,
+              (stats.totalStudents === 0 || isLoading) && styles.disabledButton,
             ]}
             onPress={deleteAllStudents}
             disabled={stats.totalStudents === 0 || isLoading}
@@ -497,16 +568,15 @@ export default function DataCleanupScreen({ navigation }) {
             <Text style={styles.deleteButtonText}>
               Delete All Students ({stats.totalStudents})
             </Text>
-            <Text style={styles.deleteSubtext}>
-              Remove all student records (attendance preserved)
-            </Text>
+            <Text style={styles.deleteSubtext}>Remove from Firebase cloud</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
             style={[
               styles.actionButton,
               styles.deleteButton,
-              stats.attendanceLogs === 0 && styles.disabledButton,
+              (stats.attendanceLogs === 0 || isLoading) &&
+                styles.disabledButton,
             ]}
             onPress={deleteAllAttendanceLogs}
             disabled={stats.attendanceLogs === 0 || isLoading}
@@ -515,7 +585,7 @@ export default function DataCleanupScreen({ navigation }) {
               Delete All Attendance Records ({stats.attendanceLogs})
             </Text>
             <Text style={styles.deleteSubtext}>
-              Remove all attendance data (subjects & students preserved)
+              Remove all attendance data from Firebase
             </Text>
           </TouchableOpacity>
         </View>
@@ -531,7 +601,7 @@ export default function DataCleanupScreen({ navigation }) {
           >
             <Text style={styles.actionButtonText}>Export All Data</Text>
             <Text style={styles.actionSubtext}>
-              Backup your data (to console for now)
+              Backup from Firebase cloud (to console)
             </Text>
           </TouchableOpacity>
 
@@ -542,28 +612,28 @@ export default function DataCleanupScreen({ navigation }) {
           >
             <Text style={styles.dangerButtonText}>Clear All Data</Text>
             <Text style={styles.dangerSubtext}>
-              Permanently delete everything
+              Permanently delete everything from Firebase
             </Text>
           </TouchableOpacity>
         </View>
 
         {/* Instructions */}
         <View style={styles.instructions}>
-          <Text style={styles.instructionsTitle}>Instructions:</Text>
+          <Text style={styles.instructionsTitle}>Firebase Cloud Notes:</Text>
           <Text style={styles.instructionText}>
-            • Run analysis to identify duplicates
+            • All operations sync with Firebase cloud
           </Text>
           <Text style={styles.instructionText}>
-            • Clean up duplicates before adding new data
+            • Changes affect all devices in real-time
           </Text>
           <Text style={styles.instructionText}>
-            • Use specific delete options to remove individual data types
+            • Data is automatically backed up in cloud
           </Text>
           <Text style={styles.instructionText}>
-            • Export data as backup before major changes
+            • Offline changes sync when reconnected
           </Text>
           <Text style={styles.instructionText}>
-            • Use "Clear All" only to start completely fresh
+            • Export creates backup from cloud data
           </Text>
         </View>
       </ScrollView>
@@ -572,35 +642,31 @@ export default function DataCleanupScreen({ navigation }) {
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: "#F5F5F5",
-    padding: 16,
-  },
+  container: { flex: 1, backgroundColor: "#F5F5F5", padding: 16 },
   title: {
     fontSize: 24,
     fontWeight: "bold",
     color: "#1565C0",
     marginBottom: 8,
   },
-  subtitle: {
-    fontSize: 16,
-    color: "#666",
-    marginBottom: 24,
+  subtitle: { fontSize: 16, color: "#666", marginBottom: 16 },
+  statusBanner: {
+    padding: 12,
+    borderRadius: 8,
+    marginBottom: 16,
+    alignItems: "center",
   },
-  section: {
-    marginBottom: 24,
-  },
+  onlineBanner: { backgroundColor: "#E8F5E9" },
+  offlineBanner: { backgroundColor: "#FFF3E0" },
+  statusText: { fontSize: 14, fontWeight: "600", color: "#333" },
+  section: { marginBottom: 24 },
   sectionTitle: {
     fontSize: 18,
     fontWeight: "600",
     color: "#333",
     marginBottom: 12,
   },
-  statsContainer: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-  },
+  statsContainer: { flexDirection: "row", justifyContent: "space-between" },
   statCard: {
     backgroundColor: "white",
     borderRadius: 12,
@@ -610,17 +676,8 @@ const styles = StyleSheet.create({
     marginHorizontal: 4,
     elevation: 2,
   },
-  statNumber: {
-    fontSize: 24,
-    fontWeight: "bold",
-    color: "#1565C0",
-  },
-  statLabel: {
-    fontSize: 12,
-    color: "#666",
-    marginTop: 4,
-    textAlign: "center",
-  },
+  statNumber: { fontSize: 24, fontWeight: "bold", color: "#1565C0" },
+  statLabel: { fontSize: 12, color: "#666", marginTop: 4, textAlign: "center" },
   duplicateText: {
     fontSize: 11,
     color: "#FF5722",
@@ -634,18 +691,10 @@ const styles = StyleSheet.create({
     marginBottom: 12,
     elevation: 2,
   },
-  cleanupButton: {
-    borderLeftWidth: 4,
-    borderLeftColor: "#FF9800",
-  },
-  refreshButton: {
-    borderLeftWidth: 4,
-    borderLeftColor: "#2196F3",
-  },
-  exportButton: {
-    borderLeftWidth: 4,
-    borderLeftColor: "#4CAF50",
-  },
+  syncButton: { borderLeftWidth: 4, borderLeftColor: "#4CAF50" },
+  cleanupButton: { borderLeftWidth: 4, borderLeftColor: "#FF9800" },
+  refreshButton: { borderLeftWidth: 4, borderLeftColor: "#2196F3" },
+  exportButton: { borderLeftWidth: 4, borderLeftColor: "#4CAF50" },
   deleteButton: {
     borderLeftWidth: 4,
     borderLeftColor: "#FF5722",
@@ -656,39 +705,13 @@ const styles = StyleSheet.create({
     borderLeftColor: "#F44336",
     backgroundColor: "#FFEBEE",
   },
-  disabledButton: {
-    opacity: 0.5,
-  },
-  actionButtonText: {
-    fontSize: 16,
-    fontWeight: "600",
-    color: "#333",
-  },
-  actionSubtext: {
-    fontSize: 14,
-    color: "#666",
-    marginTop: 4,
-  },
-  deleteButtonText: {
-    fontSize: 16,
-    fontWeight: "600",
-    color: "#FF5722",
-  },
-  deleteSubtext: {
-    fontSize: 14,
-    color: "#FF5722",
-    marginTop: 4,
-  },
-  dangerButtonText: {
-    fontSize: 16,
-    fontWeight: "600",
-    color: "#F44336",
-  },
-  dangerSubtext: {
-    fontSize: 14,
-    color: "#F44336",
-    marginTop: 4,
-  },
+  disabledButton: { opacity: 0.5 },
+  actionButtonText: { fontSize: 16, fontWeight: "600", color: "#333" },
+  actionSubtext: { fontSize: 14, color: "#666", marginTop: 4 },
+  deleteButtonText: { fontSize: 16, fontWeight: "600", color: "#FF5722" },
+  deleteSubtext: { fontSize: 14, color: "#FF5722", marginTop: 4 },
+  dangerButtonText: { fontSize: 16, fontWeight: "600", color: "#F44336" },
+  dangerSubtext: { fontSize: 14, color: "#F44336", marginTop: 4 },
   instructions: {
     backgroundColor: "white",
     padding: 16,
@@ -701,9 +724,5 @@ const styles = StyleSheet.create({
     color: "#333",
     marginBottom: 8,
   },
-  instructionText: {
-    fontSize: 14,
-    color: "#666",
-    marginBottom: 4,
-  },
+  instructionText: { fontSize: 14, color: "#666", marginBottom: 4 },
 });

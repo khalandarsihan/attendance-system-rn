@@ -1,4 +1,4 @@
-// src/screens/HomeScreen.js - Updated with Daily Summary
+// src/screens/HomeScreen.js - Complete Firebase Version
 import React, { useState, useEffect } from "react";
 import {
   View,
@@ -10,6 +10,7 @@ import {
   Alert,
 } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import FirebaseService from "../services/FirebaseService";
 
 export default function HomeScreen({ navigation }) {
   const [stats, setStats] = useState({
@@ -18,28 +19,94 @@ export default function HomeScreen({ navigation }) {
     totalFaculty: 4,
     todayClasses: 0,
   });
+  const [isOnline, setIsOnline] = useState(true);
+  const [lastSync, setLastSync] = useState(null);
 
   useEffect(() => {
     loadDashboardStats();
+    checkConnection();
+
+    // Subscribe to real-time updates
+    const unsubscribeSubjects = FirebaseService.subscribeToSubjects(
+      (subjects) => {
+        updateStatsWithSubjects(subjects);
+      }
+    );
+
+    const unsubscribeStudents = FirebaseService.subscribeToStudents(
+      (students) => {
+        updateStatsWithStudents(students);
+      }
+    );
+
+    return () => {
+      if (unsubscribeSubjects) unsubscribeSubjects();
+      if (unsubscribeStudents) unsubscribeStudents();
+    };
   }, []);
+
+  const checkConnection = async () => {
+    const connected = await FirebaseService.checkConnection();
+    setIsOnline(connected);
+    if (connected) {
+      setLastSync(new Date().toLocaleTimeString());
+    }
+  };
+
+  const updateStatsWithSubjects = (subjects) => {
+    setStats((prev) => ({
+      ...prev,
+      totalSubjects: subjects.length,
+      todayClasses: Math.min(subjects.length, 11),
+    }));
+  };
+
+  const updateStatsWithStudents = (students) => {
+    setStats((prev) => ({
+      ...prev,
+      totalStudents: students.length,
+    }));
+  };
 
   const loadDashboardStats = async () => {
     try {
-      const students = await AsyncStorage.getItem("students");
-      const subjects = await AsyncStorage.getItem("subjects");
-
-      const studentCount = students ? JSON.parse(students).length : 0;
-      const subjectCount = subjects ? JSON.parse(subjects).length : 0;
+      const [students, subjects] = await Promise.all([
+        FirebaseService.getStudents(),
+        FirebaseService.getSubjects(),
+      ]);
 
       setStats({
-        totalStudents: studentCount,
-        totalSubjects: subjectCount,
+        totalStudents: students.length,
+        totalSubjects: subjects.length,
         totalFaculty: 4,
-        todayClasses: Math.min(subjectCount, 11),
+        todayClasses: Math.min(subjects.length, 11),
       });
     } catch (error) {
       console.log("Error loading dashboard stats:", error);
     }
+  };
+
+  const syncData = async () => {
+    Alert.alert("Sync Data", "Sync local data to Firebase cloud?", [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Sync",
+        onPress: async () => {
+          try {
+            const result = await FirebaseService.syncPendingData();
+            if (result.success) {
+              Alert.alert("Success", "Data synced to Firebase!");
+              setLastSync(new Date().toLocaleTimeString());
+              checkConnection();
+            } else {
+              Alert.alert("Error", "Failed to sync data");
+            }
+          } catch (error) {
+            Alert.alert("Error", "Sync failed: " + error.message);
+          }
+        },
+      },
+    ]);
   };
 
   const logout = async () => {
@@ -141,7 +208,6 @@ export default function HomeScreen({ navigation }) {
   return (
     <SafeAreaView style={styles.container}>
       <ScrollView showsVerticalScrollIndicator={false}>
-        {/* Header with Logout */}
         <View style={styles.header}>
           <View style={styles.headerContent}>
             <View style={styles.headerText}>
@@ -151,14 +217,33 @@ export default function HomeScreen({ navigation }) {
                 Sunnah & Science Research Labs
               </Text>
               <Text style={styles.subtitleText}>Admin Panel</Text>
+              <View style={styles.statusRow}>
+                <Text
+                  style={[
+                    styles.statusText,
+                    isOnline ? styles.onlineText : styles.offlineText,
+                  ]}
+                >
+                  {isOnline ? "🟢 Online" : "🔴 Offline"}
+                </Text>
+                {lastSync && (
+                  <Text style={styles.syncText}>Last sync: {lastSync}</Text>
+                )}
+              </View>
             </View>
-            <TouchableOpacity style={styles.logoutButton} onPress={logout}>
-              <Text style={styles.logoutText}>Logout</Text>
-            </TouchableOpacity>
+            <View style={styles.headerButtons}>
+              {!isOnline && (
+                <TouchableOpacity style={styles.syncButton} onPress={syncData}>
+                  <Text style={styles.syncButtonText}>⚡ Sync</Text>
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity style={styles.logoutButton} onPress={logout}>
+                <Text style={styles.logoutText}>Logout</Text>
+              </TouchableOpacity>
+            </View>
           </View>
         </View>
 
-        {/* Stats Cards */}
         <View style={styles.statsContainer}>
           <StatCard title="Students" value={stats.totalStudents} />
           <StatCard title="Subjects" value={stats.totalSubjects} />
@@ -166,7 +251,6 @@ export default function HomeScreen({ navigation }) {
           <StatCard title="Today's Classes" value={stats.todayClasses} />
         </View>
 
-        {/* Quick Actions */}
         <View style={styles.quickActions}>
           <Text style={styles.sectionTitle}>Administrative Functions</Text>
 
@@ -175,10 +259,9 @@ export default function HomeScreen({ navigation }) {
           ))}
         </View>
 
-        {/* Footer */}
         <View style={styles.footer}>
           <Text style={styles.footerText}>
-            Academic Year 2024-2025 • Admin Version 2.0
+            Academic Year 2024-2025 • Admin Version 2.0 • Firebase Enabled
           </Text>
         </View>
       </ScrollView>
@@ -187,10 +270,7 @@ export default function HomeScreen({ navigation }) {
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: "#F5F5F5",
-  },
+  container: { flex: 1, backgroundColor: "#F5F5F5" },
   header: {
     backgroundColor: "#1565C0",
     padding: 20,
@@ -203,14 +283,8 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
   },
-  headerText: {
-    flex: 1,
-  },
-  welcomeText: {
-    color: "#E3F2FD",
-    fontSize: 16,
-    fontWeight: "400",
-  },
+  headerText: { flex: 1 },
+  welcomeText: { color: "#E3F2FD", fontSize: 16, fontWeight: "400" },
   instituteText: {
     color: "#FFFFFF",
     fontSize: 28,
@@ -223,22 +297,27 @@ const styles = StyleSheet.create({
     fontStyle: "italic",
     marginTop: 2,
   },
-  subtitleText: {
-    color: "#BBDEFB",
-    fontSize: 16,
-    marginTop: 8,
+  subtitleText: { color: "#BBDEFB", fontSize: 16, marginTop: 8 },
+  statusRow: { flexDirection: "row", alignItems: "center", marginTop: 8 },
+  statusText: { fontSize: 12, fontWeight: "600" },
+  onlineText: { color: "#4CAF50" },
+  offlineText: { color: "#FF5722" },
+  syncText: { fontSize: 10, color: "#E3F2FD", marginLeft: 12 },
+  headerButtons: { flexDirection: "column", gap: 8 },
+  syncButton: {
+    backgroundColor: "#FF9800",
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 6,
   },
+  syncButtonText: { color: "white", fontSize: 12, fontWeight: "600" },
   logoutButton: {
     backgroundColor: "rgba(255, 255, 255, 0.2)",
     paddingHorizontal: 16,
     paddingVertical: 8,
     borderRadius: 8,
   },
-  logoutText: {
-    color: "white",
-    fontSize: 14,
-    fontWeight: "600",
-  },
+  logoutText: { color: "white", fontSize: 14, fontWeight: "600" },
   statsContainer: {
     flexDirection: "row",
     justifyContent: "space-between",
@@ -257,26 +336,15 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.1,
     shadowRadius: 4,
   },
-  statValue: {
-    fontSize: 24,
-    fontWeight: "bold",
-    color: "#1565C0",
-  },
-  statTitle: {
-    fontSize: 12,
-    color: "#666",
-    marginTop: 4,
-    textAlign: "center",
-  },
+  statValue: { fontSize: 24, fontWeight: "bold", color: "#1565C0" },
+  statTitle: { fontSize: 12, color: "#666", marginTop: 4, textAlign: "center" },
   statSubtitle: {
     fontSize: 10,
     color: "#999",
     marginTop: 2,
     textAlign: "center",
   },
-  quickActions: {
-    paddingHorizontal: 20,
-  },
+  quickActions: { paddingHorizontal: 20 },
   sectionTitle: {
     fontSize: 20,
     fontWeight: "bold",
@@ -305,32 +373,11 @@ const styles = StyleSheet.create({
     alignItems: "center",
     marginRight: 15,
   },
-  iconText: {
-    fontSize: 24,
-  },
-  menuContent: {
-    flex: 1,
-  },
-  menuTitle: {
-    fontSize: 16,
-    fontWeight: "600",
-    color: "#333",
-  },
-  menuSubtitle: {
-    fontSize: 14,
-    color: "#666",
-    marginTop: 2,
-  },
-  menuArrow: {
-    fontSize: 18,
-    color: "#999",
-  },
-  footer: {
-    alignItems: "center",
-    padding: 20,
-  },
-  footerText: {
-    color: "#999",
-    fontSize: 12,
-  },
+  iconText: { fontSize: 24 },
+  menuContent: { flex: 1 },
+  menuTitle: { fontSize: 16, fontWeight: "600", color: "#333" },
+  menuSubtitle: { fontSize: 14, color: "#666", marginTop: 2 },
+  menuArrow: { fontSize: 18, color: "#999" },
+  footer: { alignItems: "center", padding: 20 },
+  footerText: { color: "#999", fontSize: 12 },
 });

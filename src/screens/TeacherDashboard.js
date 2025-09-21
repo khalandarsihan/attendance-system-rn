@@ -1,4 +1,4 @@
-// src/screens/TeacherDashboard.js - Fixed navigation issue
+// src/screens/TeacherDashboard.js - Complete Firebase Version
 import React, { useState, useEffect } from "react";
 import {
   View,
@@ -11,6 +11,7 @@ import {
   RefreshControl,
 } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import FirebaseService from "../services/FirebaseService";
 
 export default function TeacherDashboard({ route, navigation }) {
   const { faculty } = route.params;
@@ -18,15 +19,57 @@ export default function TeacherDashboard({ route, navigation }) {
   const [todaySubjects, setTodaySubjects] = useState([]);
   const [recentClasses, setRecentClasses] = useState([]);
   const [refreshing, setRefreshing] = useState(false);
+  const [isOnline, setIsOnline] = useState(true);
 
   useEffect(() => {
     loadTeacherData();
+
+    // Subscribe to real-time updates
+    const unsubscribeSubjects = FirebaseService.subscribeToSubjects(
+      (subjects) => {
+        updateMySubjects(subjects);
+      }
+    );
+
+    const unsubscribeLogs = FirebaseService.subscribeToAttendanceLogs(
+      (logs) => {
+        updateRecentClasses(logs);
+      }
+    );
+
+    return () => {
+      if (unsubscribeSubjects) unsubscribeSubjects();
+      if (unsubscribeLogs) unsubscribeLogs();
+    };
   }, []);
 
-  // Helper function to convert time string to minutes for sorting
+  const updateMySubjects = (allSubjects) => {
+    const facultySubjects = allSubjects.filter(
+      (subject) => subject.faculty === faculty.facultyCode
+    );
+    setMySubjects(facultySubjects);
+
+    const today = new Date().toLocaleDateString("en", { weekday: "long" });
+    const todaysClasses = facultySubjects
+      .filter((subject) => subject.day === today)
+      .sort((a, b) => {
+        const timeA = timeToMinutes(a.time);
+        const timeB = timeToMinutes(b.time);
+        return timeA - timeB;
+      });
+    setTodaySubjects(todaysClasses);
+  };
+
+  const updateRecentClasses = (allLogs) => {
+    const facultyLogs = allLogs
+      .filter((log) => log.faculty === faculty.facultyCode)
+      .sort((a, b) => new Date(b.date) - new Date(a.date))
+      .slice(0, 5);
+    setRecentClasses(facultyLogs);
+  };
+
   const timeToMinutes = (timeString) => {
     if (!timeString || !timeString.includes("-")) return 0;
-
     const [startTime] = timeString.split("-");
     const [hours, minutes] = startTime.split(":").map(Number);
     return hours * 60 + minutes;
@@ -35,38 +78,29 @@ export default function TeacherDashboard({ route, navigation }) {
   const loadTeacherData = async () => {
     setRefreshing(true);
     try {
-      // Load subjects assigned to this faculty
-      const subjectsData = await AsyncStorage.getItem("subjects");
-      if (subjectsData) {
-        const allSubjects = JSON.parse(subjectsData);
-        const facultySubjects = allSubjects.filter(
-          (subject) => subject.faculty === faculty.facultyCode
-        );
-        setMySubjects(facultySubjects);
+      const [subjectsData, logsData] = await Promise.all([
+        FirebaseService.getSubjects(),
+        FirebaseService.getAttendanceLogs(faculty.facultyCode),
+      ]);
 
-        // Get today's subjects with proper time sorting
-        const today = new Date().toLocaleDateString("en", { weekday: "long" });
-        const todaysClasses = facultySubjects
-          .filter((subject) => subject.day === today)
-          .sort((a, b) => {
-            // Sort by time - earliest first
-            const timeA = timeToMinutes(a.time);
-            const timeB = timeToMinutes(b.time);
-            return timeA - timeB;
-          });
-        setTodaySubjects(todaysClasses);
-      }
+      const facultySubjects = subjectsData.filter(
+        (subject) => subject.faculty === faculty.facultyCode
+      );
+      setMySubjects(facultySubjects);
 
-      // Load recent attendance logs for this faculty
-      const logsData = await AsyncStorage.getItem("attendanceLogs");
-      if (logsData) {
-        const allLogs = JSON.parse(logsData);
-        const facultyLogs = allLogs
-          .filter((log) => log.faculty === faculty.facultyCode)
-          .sort((a, b) => new Date(b.date) - new Date(a.date))
-          .slice(0, 5);
-        setRecentClasses(facultyLogs);
-      }
+      const today = new Date().toLocaleDateString("en", { weekday: "long" });
+      const todaysClasses = facultySubjects
+        .filter((subject) => subject.day === today)
+        .sort((a, b) => timeToMinutes(a.time) - timeToMinutes(b.time));
+      setTodaySubjects(todaysClasses);
+
+      const recentLogs = logsData
+        .sort((a, b) => new Date(b.date) - new Date(a.date))
+        .slice(0, 5);
+      setRecentClasses(recentLogs);
+
+      const connected = await FirebaseService.checkConnection();
+      setIsOnline(connected);
     } catch (error) {
       console.log("Error loading teacher data:", error);
     }
@@ -86,9 +120,7 @@ export default function TeacherDashboard({ route, navigation }) {
     ]);
   };
 
-  // FIXED: This function now properly navigates to TeacherAttendance
   const startClass = (subject) => {
-    // Navigate to TeacherAttendance screen with proper parameters
     navigation.navigate("TeacherAttendance", {
       subject: subject,
       faculty: faculty.facultyCode,
@@ -126,6 +158,22 @@ export default function TeacherDashboard({ route, navigation }) {
     };
   };
 
+  const isInTimeSlot = (timeSlot) => {
+    const [startTime, endTime] = timeSlot.split("-");
+    const [startHour, startMin] = startTime.split(":").map(Number);
+    const [endHour, endMin] = endTime.split(":").map(Number);
+
+    const now = new Date();
+    const currentHour = now.getHours();
+    const currentMin = now.getMinutes();
+
+    const slotStart = startHour * 60 + startMin;
+    const slotEnd = endHour * 60 + endMin;
+    const currentMinutes = currentHour * 60 + currentMin;
+
+    return currentMinutes >= slotStart && currentMinutes <= slotEnd;
+  };
+
   const durationStats = getDurationStats();
 
   return (
@@ -135,7 +183,6 @@ export default function TeacherDashboard({ route, navigation }) {
           <RefreshControl refreshing={refreshing} onRefresh={loadTeacherData} />
         }
       >
-        {/* Header */}
         <View style={styles.header}>
           <View style={styles.welcomeSection}>
             <Text style={styles.welcomeText}>Welcome back,</Text>
@@ -143,13 +190,20 @@ export default function TeacherDashboard({ route, navigation }) {
             <Text style={styles.facultyCode}>
               Faculty Code: {faculty.facultyCode}
             </Text>
+            <Text
+              style={[
+                styles.statusText,
+                isOnline ? styles.onlineText : styles.offlineText,
+              ]}
+            >
+              {isOnline ? "🟢 Firebase Connected" : "🔴 Offline Mode"}
+            </Text>
           </View>
           <TouchableOpacity style={styles.logoutButton} onPress={logout}>
             <Text style={styles.logoutText}>Logout</Text>
           </TouchableOpacity>
         </View>
 
-        {/* Quick Stats */}
         <View style={styles.statsContainer}>
           <View style={styles.statCard}>
             <Text style={styles.statNumber}>{mySubjects.length}</Text>
@@ -165,7 +219,6 @@ export default function TeacherDashboard({ route, navigation }) {
           </View>
         </View>
 
-        {/* Today's Classes */}
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Today's Classes</Text>
           {todaySubjects.length > 0 ? (
@@ -215,7 +268,6 @@ export default function TeacherDashboard({ route, navigation }) {
           )}
         </View>
 
-        {/* Quick Actions */}
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Quick Actions</Text>
           <TouchableOpacity style={styles.actionButton} onPress={viewMyReports}>
@@ -229,7 +281,6 @@ export default function TeacherDashboard({ route, navigation }) {
           </TouchableOpacity>
         </View>
 
-        {/* Recent Classes */}
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Recent Classes</Text>
           {recentClasses.length > 0 ? (
@@ -261,28 +312,8 @@ export default function TeacherDashboard({ route, navigation }) {
   );
 }
 
-// Helper function to check if current time is within class time
-function isInTimeSlot(timeSlot) {
-  const [startTime, endTime] = timeSlot.split("-");
-  const [startHour, startMin] = startTime.split(":").map(Number);
-  const [endHour, endMin] = endTime.split(":").map(Number);
-
-  const now = new Date();
-  const currentHour = now.getHours();
-  const currentMin = now.getMinutes();
-
-  const slotStart = startHour * 60 + startMin;
-  const slotEnd = endHour * 60 + endMin;
-  const currentMinutes = currentHour * 60 + currentMin;
-
-  return currentMinutes >= slotStart && currentMinutes <= slotEnd;
-}
-
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: "#F5F5F5",
-  },
+  container: { flex: 1, backgroundColor: "#F5F5F5" },
   header: {
     backgroundColor: "#2E7D32",
     padding: 20,
@@ -290,35 +321,25 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
   },
-  welcomeSection: {
-    flex: 1,
-  },
-  welcomeText: {
-    color: "#C8E6C9",
-    fontSize: 16,
-  },
+  welcomeSection: { flex: 1 },
+  welcomeText: { color: "#C8E6C9", fontSize: 16 },
   facultyName: {
     color: "white",
     fontSize: 20,
     fontWeight: "bold",
     marginTop: 4,
   },
-  facultyCode: {
-    color: "#A5D6A7",
-    fontSize: 14,
-    marginTop: 2,
-  },
+  facultyCode: { color: "#A5D6A7", fontSize: 14, marginTop: 2 },
+  statusText: { fontSize: 12, marginTop: 4, fontWeight: "600" },
+  onlineText: { color: "#4CAF50" },
+  offlineText: { color: "#FF5722" },
   logoutButton: {
     backgroundColor: "rgba(255, 255, 255, 0.2)",
     paddingHorizontal: 16,
     paddingVertical: 8,
     borderRadius: 8,
   },
-  logoutText: {
-    color: "white",
-    fontSize: 14,
-    fontWeight: "600",
-  },
+  logoutText: { color: "white", fontSize: 14, fontWeight: "600" },
   statsContainer: {
     flexDirection: "row",
     backgroundColor: "white",
@@ -326,22 +347,10 @@ const styles = StyleSheet.create({
     justifyContent: "space-around",
     elevation: 2,
   },
-  statCard: {
-    alignItems: "center",
-  },
-  statNumber: {
-    fontSize: 24,
-    fontWeight: "bold",
-    color: "#2E7D32",
-  },
-  statLabel: {
-    fontSize: 12,
-    color: "#666",
-    marginTop: 4,
-  },
-  section: {
-    margin: 16,
-  },
+  statCard: { alignItems: "center" },
+  statNumber: { fontSize: 24, fontWeight: "bold", color: "#2E7D32" },
+  statLabel: { fontSize: 12, color: "#666", marginTop: 4 },
+  section: { margin: 16 },
   sectionTitle: {
     fontSize: 18,
     fontWeight: "bold",
@@ -371,24 +380,10 @@ const styles = StyleSheet.create({
     minWidth: 80,
     alignItems: "center",
   },
-  timeText: {
-    fontSize: 12,
-    fontWeight: "600",
-    color: "#2E7D32",
-  },
-  classInfo: {
-    flex: 1,
-  },
-  className: {
-    fontSize: 16,
-    fontWeight: "600",
-    color: "#333",
-  },
-  classSchedule: {
-    fontSize: 14,
-    color: "#666",
-    marginTop: 4,
-  },
+  timeText: { fontSize: 12, fontWeight: "600", color: "#2E7D32" },
+  classInfo: { flex: 1 },
+  className: { fontSize: 16, fontWeight: "600", color: "#333" },
+  classSchedule: { fontSize: 14, color: "#666", marginTop: 4 },
   currentIndicator: {
     fontSize: 12,
     color: "#4CAF50",
@@ -401,23 +396,15 @@ const styles = StyleSheet.create({
     fontWeight: "500",
     marginTop: 4,
   },
-  classArrow: {
-    padding: 8,
-  },
-  arrowText: {
-    fontSize: 18,
-    color: "#2E7D32",
-  },
+  classArrow: { padding: 8 },
+  arrowText: { fontSize: 18, color: "#2E7D32" },
   emptyState: {
     backgroundColor: "white",
     borderRadius: 12,
     padding: 32,
     alignItems: "center",
   },
-  emptyText: {
-    color: "#999",
-    fontSize: 16,
-  },
+  emptyText: { color: "#999", fontSize: 16 },
   actionButton: {
     backgroundColor: "white",
     borderRadius: 12,
@@ -425,11 +412,7 @@ const styles = StyleSheet.create({
     marginBottom: 12,
     elevation: 2,
   },
-  actionButtonText: {
-    fontSize: 16,
-    color: "#333",
-    fontWeight: "500",
-  },
+  actionButtonText: { fontSize: 16, color: "#333", fontWeight: "500" },
   recentClassCard: {
     backgroundColor: "white",
     borderRadius: 8,
@@ -437,22 +420,8 @@ const styles = StyleSheet.create({
     marginBottom: 8,
     elevation: 1,
   },
-  recentClassInfo: {
-    flex: 1,
-  },
-  recentClassName: {
-    fontSize: 14,
-    fontWeight: "600",
-    color: "#333",
-  },
-  recentClassDate: {
-    fontSize: 12,
-    color: "#2E7D32",
-    marginTop: 2,
-  },
-  recentClassStats: {
-    fontSize: 12,
-    color: "#666",
-    marginTop: 4,
-  },
+  recentClassInfo: { flex: 1 },
+  recentClassName: { fontSize: 14, fontWeight: "600", color: "#333" },
+  recentClassDate: { fontSize: 12, color: "#2E7D32", marginTop: 2 },
+  recentClassStats: { fontSize: 12, color: "#666", marginTop: 4 },
 });

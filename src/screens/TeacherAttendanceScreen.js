@@ -1,4 +1,4 @@
-// src/screens/TeacherAttendanceScreen.js - Enhanced with Default Present
+// src/screens/TeacherAttendanceScreen.js - Updated with Firebase Sync
 import React, { useState, useEffect } from "react";
 import {
   View,
@@ -10,6 +10,7 @@ import {
   SafeAreaView,
 } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import FirebaseService from "../services/FirebaseService";
 
 export default function TeacherAttendanceScreen({ route, navigation }) {
   const { subject, faculty } = route.params;
@@ -19,6 +20,7 @@ export default function TeacherAttendanceScreen({ route, navigation }) {
   const [currentTime, setCurrentTime] = useState(new Date());
   const [defaultApplied, setDefaultApplied] = useState(false);
   const [date] = useState(new Date().toISOString().split("T")[0]);
+  const [isSyncing, setIsSyncing] = useState(false);
 
   // Update current time every minute
   useEffect(() => {
@@ -33,39 +35,11 @@ export default function TeacherAttendanceScreen({ route, navigation }) {
     loadExistingSession();
   }, []);
 
-  // Helper function to normalize time format
-  const normalizeTimeFormat = (timeString) => {
-    if (!timeString) return timeString;
-
-    // Handle formats like "14.25-15.10 PM" or "14.25-15.10"
-    let normalizedTime = timeString
-      .replace(/\./g, ":") // Replace dots with colons
-      .replace(/\s*(AM|PM)\s*$/i, ""); // Remove AM/PM
-
-    return normalizedTime;
-  };
-
-  // Helper function to format delay in hours and minutes
-  const formatDelay = (minutes) => {
-    if (minutes < 60) {
-      return `${minutes}min`;
-    } else {
-      const hours = Math.floor(minutes / 60);
-      const remainingMinutes = minutes % 60;
-      if (remainingMinutes === 0) {
-        return `${hours}h`;
-      } else {
-        return `${hours}h ${remainingMinutes}min`;
-      }
-    }
-  };
-
   const loadStudents = async () => {
     try {
-      const studentsData = await AsyncStorage.getItem("students");
-      if (studentsData) {
-        setStudents(JSON.parse(studentsData));
-      }
+      // Load students from Firebase (with local fallback)
+      const studentsData = await FirebaseService.getStudents();
+      setStudents(studentsData);
     } catch (error) {
       console.log("Error loading students:", error);
     }
@@ -86,7 +60,7 @@ export default function TeacherAttendanceScreen({ route, navigation }) {
         if (attendanceData) {
           const parsedData = JSON.parse(attendanceData);
           setAttendance(parsedData.attendance || {});
-          setDefaultApplied(true); // Assume defaults were applied if attendance exists
+          setDefaultApplied(true);
         }
       }
     } catch (error) {
@@ -94,11 +68,32 @@ export default function TeacherAttendanceScreen({ route, navigation }) {
     }
   };
 
+  const normalizeTimeFormat = (timeString) => {
+    if (!timeString) return timeString;
+    let normalizedTime = timeString
+      .replace(/\./g, ":")
+      .replace(/\s*(AM|PM)\s*$/i, "");
+    return normalizedTime;
+  };
+
+  const formatDelay = (minutes) => {
+    if (minutes < 60) {
+      return `${minutes}min`;
+    } else {
+      const hours = Math.floor(minutes / 60);
+      const remainingMinutes = minutes % 60;
+      if (remainingMinutes === 0) {
+        return `${hours}h`;
+      } else {
+        return `${hours}h ${remainingMinutes}min`;
+      }
+    }
+  };
+
   const startClass = async () => {
     const startTime = new Date();
     const normalizedTime = normalizeTimeFormat(subject.time);
 
-    // Calculate if starting late
     let isLate = false;
     let delayMinutes = 0;
 
@@ -125,7 +120,7 @@ export default function TeacherAttendanceScreen({ route, navigation }) {
       faculty,
       date,
       startTime: startTime.toISOString(),
-      scheduledStartTime: startTime.toISOString(), // fallback
+      scheduledStartTime: startTime.toISOString(),
       isLateStart: isLate,
       delayMinutes: isLate ? delayMinutes : 0,
       scheduledDuration: getScheduledDuration(),
@@ -133,7 +128,6 @@ export default function TeacherAttendanceScreen({ route, navigation }) {
 
     setClassSession(session);
 
-    // Save session
     try {
       const sessionKey = `session_${subject.id}_${date}`;
       await AsyncStorage.setItem(sessionKey, JSON.stringify(session));
@@ -158,7 +152,6 @@ export default function TeacherAttendanceScreen({ route, navigation }) {
     }
   };
 
-  // NEW: Show prompt to apply default "Present" status
   const showDefaultPresentPrompt = () => {
     Alert.alert(
       "Quick Setup",
@@ -167,9 +160,7 @@ export default function TeacherAttendanceScreen({ route, navigation }) {
         {
           text: "Manual Marking",
           style: "cancel",
-          onPress: () => {
-            // Do nothing - keep empty attendance
-          },
+          onPress: () => {},
         },
         {
           text: "Mark All Present",
@@ -179,7 +170,6 @@ export default function TeacherAttendanceScreen({ route, navigation }) {
     );
   };
 
-  // NEW: Apply default "Present" status to all students
   const applyDefaultPresent = () => {
     const timestamp = new Date().toISOString();
     const defaultAttendance = {};
@@ -189,7 +179,7 @@ export default function TeacherAttendanceScreen({ route, navigation }) {
         status: "present",
         timestamp,
         markedBy: faculty,
-        isDefault: true, // Flag to indicate this was auto-applied
+        isDefault: true,
       };
     });
 
@@ -203,104 +193,11 @@ export default function TeacherAttendanceScreen({ route, navigation }) {
     );
   };
 
-  // NEW: Manual option to apply defaults after class has started
-  const applyDefaultsLater = () => {
-    if (!classSession) {
-      Alert.alert("Error", "Please start the class session first");
-      return;
-    }
-
-    Alert.alert(
-      "Mark All Present",
-      "This will mark all currently unmarked students as Present. Students already marked will not be changed.",
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Apply",
-          onPress: () => {
-            const timestamp = new Date().toISOString();
-            const updatedAttendance = { ...attendance };
-
-            students.forEach((student) => {
-              if (!updatedAttendance[student.id]) {
-                updatedAttendance[student.id] = {
-                  status: "present",
-                  timestamp,
-                  markedBy: faculty,
-                  isDefault: true,
-                };
-              }
-            });
-
-            setAttendance(updatedAttendance);
-            setDefaultApplied(true);
-
-            Alert.alert(
-              "Applied",
-              "All unmarked students have been marked as Present"
-            );
-          },
-        },
-      ]
-    );
-  };
-
-  const endClass = async () => {
-    if (!classSession) return;
-
-    Alert.alert(
-      "End Class",
-      "Are you sure you want to end this class session?",
-      [
-        { text: "Cancel", style: "cancel" },
-        { text: "End Class", onPress: confirmEndClass },
-      ]
-    );
-  };
-
-  const confirmEndClass = async () => {
-    const endTime = new Date();
-    const startTime = new Date(classSession.startTime);
-    const actualDuration = Math.round((endTime - startTime) / (1000 * 60));
-    const scheduledDuration = classSession.scheduledDuration;
-    const shortfall = scheduledDuration - actualDuration;
-
-    const updatedSession = {
-      ...classSession,
-      endTime: endTime.toISOString(),
-      actualDuration,
-      shortfall: shortfall > 0 ? shortfall : 0,
-      isShortClass: shortfall > 5,
-      efficiency: Math.round((actualDuration / scheduledDuration) * 100),
-    };
-
-    setClassSession(updatedSession);
-
-    // Save updated session
-    try {
-      const sessionKey = `session_${subject.id}_${date}`;
-      await AsyncStorage.setItem(sessionKey, JSON.stringify(updatedSession));
-    } catch (error) {
-      console.log("Error saving session:", error);
-    }
-
-    // Show duration summary
-    let message = `Class Duration Summary:\n\nScheduled: ${scheduledDuration} minutes\nActual: ${actualDuration} minutes\nEfficiency: ${updatedSession.efficiency}%`;
-
-    if (updatedSession.isShortClass) {
-      message += `\n\nWarning: Class was ${shortfall} minutes shorter than scheduled.`;
-    }
-
-    Alert.alert("Class Ended", message, [
-      { text: "OK", onPress: () => navigation.goBack() },
-    ]);
-  };
-
   const getScheduledDuration = () => {
     const normalizedTime = normalizeTimeFormat(subject.time);
 
     if (!normalizedTime || !normalizedTime.includes("-")) {
-      return 40; // Default 40 minutes if time format is invalid
+      return 40;
     }
 
     try {
@@ -309,16 +206,15 @@ export default function TeacherAttendanceScreen({ route, navigation }) {
       const [endH, endM] = endTime.split(":").map(Number);
 
       if (isNaN(startH) || isNaN(startM) || isNaN(endH) || isNaN(endM)) {
-        return 40; // Default duration
+        return 40;
       }
 
       return endH * 60 + endM - (startH * 60 + startM);
     } catch (error) {
-      return 40; // Default duration
+      return 40;
     }
   };
 
-  // ENHANCED: Modified to handle cycling through statuses more efficiently
   const markAttendance = (studentId, newStatus) => {
     const timestamp = new Date().toISOString();
     const updatedAttendance = {
@@ -327,17 +223,14 @@ export default function TeacherAttendanceScreen({ route, navigation }) {
         status: newStatus,
         timestamp,
         markedBy: faculty,
-        isDefault: false, // Mark as manually set
+        isDefault: false,
       },
     };
     setAttendance(updatedAttendance);
   };
 
-  // NEW: Quick toggle function for faster interaction
   const quickToggleAttendance = (studentId) => {
     const currentStatus = attendance[studentId]?.status || "present";
-
-    // Cycle: Present -> Absent -> Late -> Present
     const nextStatus =
       currentStatus === "present"
         ? "absent"
@@ -354,7 +247,6 @@ export default function TeacherAttendanceScreen({ route, navigation }) {
       return;
     }
 
-    // Check if any students are unmarked
     const unmarkedStudents = students.filter(
       (student) => !attendance[student.id]
     );
@@ -369,7 +261,6 @@ export default function TeacherAttendanceScreen({ route, navigation }) {
           {
             text: "Mark Present & Save",
             onPress: () => {
-              // Mark unmarked students as present
               const timestamp = new Date().toISOString();
               const updatedAttendance = { ...attendance };
 
@@ -383,7 +274,7 @@ export default function TeacherAttendanceScreen({ route, navigation }) {
               });
 
               setAttendance(updatedAttendance);
-              setTimeout(performSave, 100); // Small delay to ensure state update
+              setTimeout(performSave, 100);
             },
           },
         ]
@@ -395,6 +286,8 @@ export default function TeacherAttendanceScreen({ route, navigation }) {
   };
 
   const performSave = async () => {
+    setIsSyncing(true);
+
     try {
       const attendanceData = {
         date,
@@ -411,26 +304,41 @@ export default function TeacherAttendanceScreen({ route, navigation }) {
         defaultsApplied: defaultApplied,
       };
 
-      // Save attendance
+      // Save to local storage first
       const attendanceKey = `attendance_${subject.id}_${date}`;
       await AsyncStorage.setItem(attendanceKey, JSON.stringify(attendanceData));
 
-      // Update attendance logs
-      const existingLogs = await AsyncStorage.getItem("attendanceLogs");
-      const logs = existingLogs ? JSON.parse(existingLogs) : [];
-      const filteredLogs = logs.filter(
-        (log) => !(log.subjectId === subject.id && log.date === date)
-      );
-      filteredLogs.push(attendanceData);
-      await AsyncStorage.setItem(
-        "attendanceLogs",
-        JSON.stringify(filteredLogs)
+      // Sync to Firebase
+      const firebaseResult = await FirebaseService.saveAttendance(
+        attendanceData
       );
 
-      Alert.alert("Success", "Attendance saved successfully!");
+      if (firebaseResult.success) {
+        if (firebaseResult.offline) {
+          Alert.alert(
+            "Saved Locally",
+            "Attendance saved on your device. Will sync to cloud when online.",
+            [{ text: "OK" }]
+          );
+        } else {
+          Alert.alert(
+            "Success",
+            "Attendance saved and synced to Firebase! All admins can now see this data.",
+            [{ text: "OK" }]
+          );
+        }
+      } else {
+        Alert.alert(
+          "Saved Locally",
+          "Attendance saved on your device, but cloud sync failed. Will retry when online.",
+          [{ text: "OK" }]
+        );
+      }
     } catch (error) {
-      Alert.alert("Error", "Failed to save attendance");
+      Alert.alert("Error", "Failed to save attendance: " + error.message);
     }
+
+    setIsSyncing(false);
   };
 
   const getAttendanceCount = () => {
@@ -468,7 +376,6 @@ export default function TeacherAttendanceScreen({ route, navigation }) {
     return Math.round((endTime - startTime) / (1000 * 60));
   };
 
-  // ENHANCED: Updated student card rendering with better UX
   const renderStudent = ({ item }) => {
     const studentAttendance = attendance[item.id];
     const status =
@@ -497,70 +404,45 @@ export default function TeacherAttendanceScreen({ route, navigation }) {
           <Text style={styles.tapHint}>Tap to cycle: P → A → L</Text>
         </TouchableOpacity>
 
-        <View style={styles.attendanceSection}>
-          {/* Status Indicator */}
-          <View
+        <View style={styles.attendanceButtons}>
+          <TouchableOpacity
             style={[
-              styles.statusIndicator,
-              status === "present" && styles.presentIndicator,
-              status === "absent" && styles.absentIndicator,
-              status === "late" && styles.lateIndicator,
-              !status && styles.unmarkedIndicator,
+              styles.statusButton,
+              styles.presentButton,
+              status === "present" && styles.activeButton,
             ]}
+            onPress={() => markAttendance(item.id, "present")}
           >
-            <Text style={styles.statusIndicatorText}>
-              {status === "present"
-                ? "P"
-                : status === "absent"
-                ? "A"
-                : status === "late"
-                ? "L"
-                : "?"}
-            </Text>
-          </View>
+            <Text style={styles.buttonText}>P</Text>
+          </TouchableOpacity>
 
-          {/* Quick Action Buttons */}
-          <View style={styles.attendanceButtons}>
-            <TouchableOpacity
-              style={[
-                styles.statusButton,
-                styles.presentButton,
-                status === "present" && styles.activeButton,
-              ]}
-              onPress={() => markAttendance(item.id, "present")}
-            >
-              <Text style={styles.buttonText}>P</Text>
-            </TouchableOpacity>
+          <TouchableOpacity
+            style={[
+              styles.statusButton,
+              styles.absentButton,
+              status === "absent" && styles.activeButton,
+            ]}
+            onPress={() => markAttendance(item.id, "absent")}
+          >
+            <Text style={styles.buttonText}>A</Text>
+          </TouchableOpacity>
 
-            <TouchableOpacity
-              style={[
-                styles.statusButton,
-                styles.absentButton,
-                status === "absent" && styles.activeButton,
-              ]}
-              onPress={() => markAttendance(item.id, "absent")}
-            >
-              <Text style={styles.buttonText}>A</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[
-                styles.statusButton,
-                styles.lateButton,
-                status === "late" && styles.activeButton,
-              ]}
-              onPress={() => markAttendance(item.id, "late")}
-            >
-              <Text style={styles.buttonText}>L</Text>
-            </TouchableOpacity>
-          </View>
+          <TouchableOpacity
+            style={[
+              styles.statusButton,
+              styles.lateButton,
+              status === "late" && styles.activeButton,
+            ]}
+            onPress={() => markAttendance(item.id, "late")}
+          >
+            <Text style={styles.buttonText}>L</Text>
+          </TouchableOpacity>
         </View>
       </View>
     );
   };
 
   const stats = getAttendanceCount();
-  const currentDuration = getClassDuration();
 
   return (
     <SafeAreaView style={styles.container}>
@@ -578,6 +460,9 @@ export default function TeacherAttendanceScreen({ route, navigation }) {
             minute: "2-digit",
           })}
         </Text>
+        {isSyncing && (
+          <Text style={styles.syncingText}>⚡ Syncing to Firebase...</Text>
+        )}
       </View>
 
       {/* Class Session Control */}
@@ -591,94 +476,14 @@ export default function TeacherAttendanceScreen({ route, navigation }) {
           </TouchableOpacity>
         ) : (
           <View style={styles.sessionInfo}>
-            <View style={styles.sessionHeader}>
-              <Text style={styles.sessionText}>
-                Started: {formatTime(classSession.startTime)}
-                {classSession.isLateStart && (
-                  <Text style={styles.lateText}>
-                    {" "}
-                    ({formatDelay(classSession.delayMinutes)} late)
-                  </Text>
-                )}
-              </Text>
-              {!classSession.endTime && (
-                <TouchableOpacity
-                  style={styles.endClassButton}
-                  onPress={endClass}
-                >
-                  <Text style={styles.endClassText}>End Class</Text>
-                </TouchableOpacity>
-              )}
-            </View>
-
-            {/* NEW: Quick Actions Row */}
-            <View style={styles.quickActionsRow}>
-              {!defaultApplied && (
-                <TouchableOpacity
-                  style={styles.defaultPresentButton}
-                  onPress={applyDefaultsLater}
-                >
-                  <Text style={styles.defaultPresentText}>
-                    Mark All Present
-                  </Text>
-                </TouchableOpacity>
-              )}
-
-              <Text style={styles.quickTip}>
-                💡 Tip: Tap student names to quickly cycle P → A → L
-              </Text>
-            </View>
-
-            <View style={styles.durationInfo}>
-              <Text style={styles.durationText}>
-                Duration: {currentDuration} min /{" "}
-                {classSession.scheduledDuration} min
-              </Text>
-              <View style={styles.progressBar}>
-                <View
-                  style={[
-                    styles.progressFill,
-                    {
-                      width: `${Math.min(
-                        (currentDuration / classSession.scheduledDuration) *
-                          100,
-                        100
-                      )}%`,
-                    },
-                  ]}
-                />
-              </View>
-              <Text style={styles.efficiencyText}>
-                Efficiency:{" "}
-                {Math.round(
-                  (currentDuration / classSession.scheduledDuration) * 100
-                )}
-                %
-              </Text>
-            </View>
-
-            {classSession.endTime && (
-              <View style={styles.completedSession}>
-                <Text style={styles.sessionText}>
-                  Ended: {formatTime(classSession.endTime)}
-                </Text>
-                <Text style={styles.finalStats}>
-                  Final Duration: {classSession.actualDuration} min •
-                  Efficiency: {classSession.efficiency}%
-                  {classSession.isShortClass && (
-                    <Text style={styles.shortText}>
-                      {" "}
-                      • {formatDelay(classSession.shortfall)} short
-                    </Text>
-                  )}
-                </Text>
-              </View>
-            )}
+            <Text style={styles.sessionText}>
+              Started: {formatTime(classSession.startTime)}
+            </Text>
           </View>
         )}
       </View>
 
-      {/* Enhanced Stats */}
+      {/* Stats */}
       <View style={styles.statsContainer}>
         <View style={styles.statItem}>
           <Text style={styles.statNumber}>{stats.present}</Text>
@@ -692,28 +497,9 @@ export default function TeacherAttendanceScreen({ route, navigation }) {
           <Text style={styles.statNumber}>{stats.late}</Text>
           <Text style={styles.statLabel}>Late</Text>
         </View>
-        <View
-          style={[
-            styles.statItem,
-            stats.unmarked > 0 && styles.warningStatItem,
-          ]}
-        >
-          <Text
-            style={[
-              styles.statNumber,
-              stats.unmarked > 0 && styles.warningStatNumber,
-            ]}
-          >
-            {stats.unmarked}
-          </Text>
-          <Text
-            style={[
-              styles.statLabel,
-              stats.unmarked > 0 && styles.warningStatLabel,
-            ]}
-          >
-            Unmarked
-          </Text>
+        <View style={styles.statItem}>
+          <Text style={styles.statNumber}>{stats.unmarked}</Text>
+          <Text style={styles.statLabel}>Unmarked</Text>
         </View>
       </View>
 
@@ -726,14 +512,21 @@ export default function TeacherAttendanceScreen({ route, navigation }) {
         showsVerticalScrollIndicator={false}
       />
 
-      {/* Enhanced Save Button */}
+      {/* Save Button */}
       <TouchableOpacity
-        style={[styles.saveButton, !classSession && styles.disabledButton]}
+        style={[
+          styles.saveButton,
+          (!classSession || isSyncing) && styles.disabledButton,
+        ]}
         onPress={saveAttendance}
-        disabled={!classSession}
+        disabled={!classSession || isSyncing}
       >
         <Text style={styles.saveButtonText}>
-          Save Attendance {stats.unmarked > 0 && `(${stats.unmarked} unmarked)`}
+          {isSyncing
+            ? "Syncing to Cloud..."
+            : `Save & Sync Attendance ${
+                stats.unmarked > 0 ? `(${stats.unmarked} unmarked)` : ""
+              }`}
         </Text>
       </TouchableOpacity>
     </SafeAreaView>
@@ -768,6 +561,12 @@ const styles = StyleSheet.create({
     textAlign: "center",
     marginTop: 8,
   },
+  syncingText: {
+    fontSize: 12,
+    color: "#FFD700",
+    marginTop: 4,
+    fontWeight: "600",
+  },
   sessionControls: {
     backgroundColor: "white",
     padding: 16,
@@ -787,75 +586,9 @@ const styles = StyleSheet.create({
   sessionInfo: {
     alignItems: "center",
   },
-  sessionHeader: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    width: "100%",
-    marginBottom: 16,
-  },
   sessionText: {
     fontSize: 16,
     color: "#333",
-    flex: 1,
-  },
-  lateText: {
-    color: "#FF5722",
-    fontWeight: "600",
-  },
-  endClassButton: {
-    backgroundColor: "#FF5722",
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    borderRadius: 8,
-  },
-  endClassText: {
-    color: "white",
-    fontSize: 14,
-    fontWeight: "600",
-  },
-  durationInfo: {
-    width: "100%",
-    marginBottom: 16,
-  },
-  durationText: {
-    fontSize: 16,
-    color: "#333",
-    textAlign: "center",
-    marginBottom: 8,
-  },
-  progressBar: {
-    height: 8,
-    backgroundColor: "#E0E0E0",
-    borderRadius: 4,
-    overflow: "hidden",
-    marginBottom: 8,
-  },
-  progressFill: {
-    height: "100%",
-    backgroundColor: "#4CAF50",
-    borderRadius: 4,
-  },
-  efficiencyText: {
-    fontSize: 14,
-    color: "#666",
-    textAlign: "center",
-  },
-  completedSession: {
-    width: "100%",
-    padding: 16,
-    backgroundColor: "#E8F5E9",
-    borderRadius: 8,
-  },
-  finalStats: {
-    fontSize: 14,
-    color: "#333",
-    textAlign: "center",
-    marginTop: 4,
-  },
-  shortText: {
-    color: "#FF5722",
-    fontWeight: "600",
   },
   statsContainer: {
     flexDirection: "row",
@@ -910,6 +643,11 @@ const styles = StyleSheet.create({
     color: "#2E7D32",
     marginTop: 4,
     fontStyle: "italic",
+  },
+  tapHint: {
+    fontSize: 11,
+    color: "#999",
+    marginTop: 2,
   },
   attendanceButtons: {
     flexDirection: "row",

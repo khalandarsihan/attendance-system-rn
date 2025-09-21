@@ -1,4 +1,4 @@
-// src/screens/SubjectManagementScreen.js
+// src/screens/SubjectManagementScreen.js - Complete Firebase Version
 import React, { useState, useEffect } from "react";
 import {
   View,
@@ -12,7 +12,7 @@ import {
   Modal,
   ScrollView,
 } from "react-native";
-import AsyncStorage from "@react-native-async-storage/async-storage";
+import FirebaseService from "../services/FirebaseService";
 
 export default function SubjectManagementScreen() {
   const [subjects, setSubjects] = useState([]);
@@ -24,6 +24,7 @@ export default function SubjectManagementScreen() {
     day: "",
     time: "",
   });
+  const [isSyncing, setIsSyncing] = useState(false);
 
   const facultyList = [
     { code: "KS", name: "Khalandar Sihan Saqaufi" },
@@ -58,14 +59,21 @@ export default function SubjectManagementScreen() {
 
   useEffect(() => {
     loadSubjects();
+
+    // Subscribe to real-time updates
+    const unsubscribe = FirebaseService.subscribeToSubjects((subjectsData) => {
+      setSubjects(subjectsData);
+    });
+
+    return () => {
+      if (unsubscribe) unsubscribe();
+    };
   }, []);
 
   const loadSubjects = async () => {
     try {
-      const subjectsData = await AsyncStorage.getItem("subjects");
-      if (subjectsData) {
-        setSubjects(JSON.parse(subjectsData));
-      }
+      const subjectsData = await FirebaseService.getSubjects();
+      setSubjects(subjectsData);
     } catch (error) {
       console.log("Error loading subjects:", error);
     }
@@ -95,18 +103,18 @@ export default function SubjectManagementScreen() {
       return;
     }
 
+    setIsSyncing(true);
+
     try {
       let updatedSubjects;
 
       if (editingSubject) {
-        // Update existing subject
         updatedSubjects = subjects.map((subject) =>
           subject.id === editingSubject.id
             ? { ...subject, ...newSubject }
             : subject
         );
       } else {
-        // Add new subject
         const subject = {
           id: Date.now().toString(),
           name: newSubject.name.trim(),
@@ -118,20 +126,29 @@ export default function SubjectManagementScreen() {
         updatedSubjects = [...subjects, subject];
       }
 
-      setSubjects(updatedSubjects);
-      await AsyncStorage.setItem("subjects", JSON.stringify(updatedSubjects));
+      // Sync to Firebase
+      const result = await FirebaseService.syncSubjects(updatedSubjects);
 
-      resetForm();
-      Alert.alert(
-        "Success",
-        `Subject ${editingSubject ? "updated" : "added"} successfully!`
-      );
+      if (result.success) {
+        setSubjects(updatedSubjects);
+        resetForm();
+        Alert.alert(
+          "Success",
+          `Subject ${
+            editingSubject ? "updated" : "added"
+          } and synced to Firebase!`
+        );
+      } else {
+        Alert.alert("Error", "Failed to sync to Firebase");
+      }
     } catch (error) {
       Alert.alert(
         "Error",
         `Failed to ${editingSubject ? "update" : "add"} subject`
       );
     }
+
+    setIsSyncing(false);
   };
 
   const editSubject = (subject) => {
@@ -155,33 +172,30 @@ export default function SubjectManagementScreen() {
           text: "Delete",
           style: "destructive",
           onPress: async () => {
+            setIsSyncing(true);
             try {
               const updatedSubjects = subjects.filter(
                 (s) => s.id !== subjectId
               );
-              setSubjects(updatedSubjects);
-              await AsyncStorage.setItem(
-                "subjects",
-                JSON.stringify(updatedSubjects)
+
+              // Sync to Firebase
+              const result = await FirebaseService.syncSubjects(
+                updatedSubjects
               );
 
-              // Also clean up attendance data for this subject
-              const attendanceLogs = await AsyncStorage.getItem(
-                "attendanceLogs"
-              );
-              if (attendanceLogs) {
-                const logs = JSON.parse(attendanceLogs);
-                const filteredLogs = logs.filter(
-                  (log) => log.subjectId !== subjectId
+              if (result.success) {
+                setSubjects(updatedSubjects);
+                Alert.alert(
+                  "Success",
+                  "Subject deleted and synced to Firebase"
                 );
-                await AsyncStorage.setItem(
-                  "attendanceLogs",
-                  JSON.stringify(filteredLogs)
-                );
+              } else {
+                Alert.alert("Error", "Failed to sync deletion to Firebase");
               }
             } catch (error) {
               console.log("Error deleting subject:", error);
             }
+            setIsSyncing(false);
           },
         },
       ]
@@ -266,7 +280,6 @@ export default function SubjectManagementScreen() {
 
   return (
     <SafeAreaView style={styles.container}>
-      {/* Header */}
       <View style={styles.header}>
         <Text style={styles.title}>Subject Management</Text>
         <TouchableOpacity
@@ -277,7 +290,12 @@ export default function SubjectManagementScreen() {
         </TouchableOpacity>
       </View>
 
-      {/* Stats */}
+      {isSyncing && (
+        <View style={styles.syncingBanner}>
+          <Text style={styles.syncingText}>⚡ Syncing to Firebase...</Text>
+        </View>
+      )}
+
       <View style={styles.statsContainer}>
         <View style={styles.statCard}>
           <Text style={styles.statNumber}>{subjects.length}</Text>
@@ -300,12 +318,11 @@ export default function SubjectManagementScreen() {
         </View>
       </View>
 
-      {/* Subjects by Day */}
       <ScrollView style={styles.content}>
         {daysOfWeek.map((day) => renderDaySection(day, subjectsByDay[day]))}
       </ScrollView>
 
-      {/* Add/Edit Subject Modal */}
+      {/* Add/Edit Modal */}
       <Modal
         visible={showAddModal}
         animationType="slide"
@@ -403,16 +420,6 @@ export default function SubjectManagementScreen() {
                   </TouchableOpacity>
                 ))}
               </View>
-
-              <Text style={styles.fieldLabel}>Or Enter Custom Time</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="Custom time (e.g., 9:00-10:00)"
-                value={newSubject.time}
-                onChangeText={(text) =>
-                  setNewSubject({ ...newSubject, time: text })
-                }
-              />
             </ScrollView>
 
             <View style={styles.modalButtons}>
@@ -423,11 +430,16 @@ export default function SubjectManagementScreen() {
                 <Text style={styles.cancelButtonText}>Cancel</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                style={[styles.modalButton, styles.saveButton]}
+                style={[
+                  styles.modalButton,
+                  styles.saveButton,
+                  isSyncing && styles.disabledButton,
+                ]}
                 onPress={addOrUpdateSubject}
+                disabled={isSyncing}
               >
                 <Text style={styles.saveButtonText}>
-                  {editingSubject ? "Update" : "Add"} Subject
+                  {isSyncing ? "Syncing..." : editingSubject ? "Update" : "Add"}
                 </Text>
               </TouchableOpacity>
             </View>
@@ -439,10 +451,7 @@ export default function SubjectManagementScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: "#F5F5F5",
-  },
+  container: { flex: 1, backgroundColor: "#F5F5F5" },
   header: {
     backgroundColor: "#2E7D32",
     padding: 20,
@@ -450,23 +459,20 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
   },
-  title: {
-    fontSize: 20,
-    fontWeight: "bold",
-    color: "white",
-    flex: 1,
-  },
+  title: { fontSize: 20, fontWeight: "bold", color: "white", flex: 1 },
   addButton: {
     backgroundColor: "rgba(255, 255, 255, 0.2)",
     paddingHorizontal: 16,
     paddingVertical: 8,
     borderRadius: 8,
   },
-  addButtonText: {
-    color: "white",
-    fontSize: 16,
-    fontWeight: "600",
+  addButtonText: { color: "white", fontSize: 16, fontWeight: "600" },
+  syncingBanner: {
+    backgroundColor: "#FF9800",
+    padding: 8,
+    alignItems: "center",
   },
+  syncingText: { color: "white", fontSize: 12, fontWeight: "600" },
   statsContainer: {
     flexDirection: "row",
     backgroundColor: "white",
@@ -474,26 +480,11 @@ const styles = StyleSheet.create({
     justifyContent: "space-around",
     elevation: 2,
   },
-  statCard: {
-    alignItems: "center",
-  },
-  statNumber: {
-    fontSize: 20,
-    fontWeight: "bold",
-    color: "#2E7D32",
-  },
-  statLabel: {
-    fontSize: 12,
-    color: "#666",
-    marginTop: 4,
-  },
-  content: {
-    flex: 1,
-    paddingHorizontal: 16,
-  },
-  daySection: {
-    marginVertical: 8,
-  },
+  statCard: { alignItems: "center" },
+  statNumber: { fontSize: 20, fontWeight: "bold", color: "#2E7D32" },
+  statLabel: { fontSize: 12, color: "#666", marginTop: 4 },
+  content: { flex: 1, paddingHorizontal: 16 },
+  daySection: { marginVertical: 8 },
   dayHeader: {
     flexDirection: "row",
     justifyContent: "space-between",
@@ -504,25 +495,15 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     marginBottom: 8,
   },
-  dayTitle: {
-    fontSize: 16,
-    fontWeight: "600",
-    color: "#2E7D32",
-  },
-  dayCount: {
-    fontSize: 14,
-    color: "#666",
-  },
+  dayTitle: { fontSize: 16, fontWeight: "600", color: "#2E7D32" },
+  dayCount: { fontSize: 14, color: "#666" },
   emptyDay: {
     backgroundColor: "white",
     padding: 20,
     borderRadius: 8,
     alignItems: "center",
   },
-  emptyDayText: {
-    color: "#999",
-    fontStyle: "italic",
-  },
+  emptyDayText: { color: "#999", fontStyle: "italic" },
   subjectCard: {
     backgroundColor: "white",
     borderRadius: 8,
@@ -536,15 +517,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
     marginBottom: 8,
   },
-  subjectName: {
-    fontSize: 16,
-    fontWeight: "600",
-    color: "#333",
-    flex: 1,
-  },
-  actionButtons: {
-    flexDirection: "row",
-  },
+  subjectName: { fontSize: 16, fontWeight: "600", color: "#333", flex: 1 },
+  actionButtons: { flexDirection: "row" },
   editButton: {
     backgroundColor: "#2196F3",
     paddingHorizontal: 12,
@@ -552,31 +526,16 @@ const styles = StyleSheet.create({
     borderRadius: 4,
     marginRight: 8,
   },
-  editButtonText: {
-    color: "white",
-    fontSize: 12,
-    fontWeight: "600",
-  },
+  editButtonText: { color: "white", fontSize: 12, fontWeight: "600" },
   deleteButton: {
     backgroundColor: "#FF5252",
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 4,
   },
-  deleteButtonText: {
-    color: "white",
-    fontSize: 12,
-    fontWeight: "600",
-  },
-  facultyText: {
-    fontSize: 14,
-    color: "#2E7D32",
-    marginBottom: 4,
-  },
-  scheduleText: {
-    fontSize: 14,
-    color: "#666",
-  },
+  deleteButtonText: { color: "white", fontSize: 12, fontWeight: "600" },
+  facultyText: { fontSize: 14, color: "#2E7D32", marginBottom: 4 },
+  scheduleText: { fontSize: 14, color: "#666" },
   modalOverlay: {
     flex: 1,
     backgroundColor: "rgba(0, 0, 0, 0.5)",
@@ -629,18 +588,9 @@ const styles = StyleSheet.create({
     alignItems: "center",
     marginHorizontal: 2,
   },
-  selectedFaculty: {
-    backgroundColor: "#2E7D32",
-    borderColor: "#2E7D32",
-  },
-  facultyButtonText: {
-    fontSize: 14,
-    color: "#333",
-    fontWeight: "600",
-  },
-  selectedFacultyText: {
-    color: "white",
-  },
+  selectedFaculty: { backgroundColor: "#2E7D32", borderColor: "#2E7D32" },
+  facultyButtonText: { fontSize: 14, color: "#333", fontWeight: "600" },
+  selectedFacultyText: { color: "white" },
   daysContainer: {
     flexDirection: "row",
     flexWrap: "wrap",
@@ -658,17 +608,9 @@ const styles = StyleSheet.create({
     width: "13%",
     alignItems: "center",
   },
-  selectedDay: {
-    backgroundColor: "#2E7D32",
-    borderColor: "#2E7D32",
-  },
-  dayButtonText: {
-    fontSize: 12,
-    color: "#333",
-  },
-  selectedDayText: {
-    color: "white",
-  },
+  selectedDay: { backgroundColor: "#2E7D32", borderColor: "#2E7D32" },
+  dayButtonText: { fontSize: 12, color: "#333" },
+  selectedDayText: { color: "white" },
   timeSlotsContainer: {
     flexDirection: "row",
     flexWrap: "wrap",
@@ -684,17 +626,9 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "#DDD",
   },
-  selectedTimeSlot: {
-    backgroundColor: "#2E7D32",
-    borderColor: "#2E7D32",
-  },
-  timeSlotText: {
-    fontSize: 12,
-    color: "#333",
-  },
-  selectedTimeSlotText: {
-    color: "white",
-  },
+  selectedTimeSlot: { backgroundColor: "#2E7D32", borderColor: "#2E7D32" },
+  timeSlotText: { fontSize: 12, color: "#333" },
+  selectedTimeSlotText: { color: "white" },
   modalButtons: {
     flexDirection: "row",
     justifyContent: "space-between",
@@ -706,22 +640,9 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     alignItems: "center",
   },
-  cancelButton: {
-    backgroundColor: "#F5F5F5",
-    marginRight: 10,
-  },
-  saveButton: {
-    backgroundColor: "#2E7D32",
-    marginLeft: 10,
-  },
-  cancelButtonText: {
-    color: "#666",
-    fontSize: 16,
-    fontWeight: "600",
-  },
-  saveButtonText: {
-    color: "white",
-    fontSize: 16,
-    fontWeight: "600",
-  },
+  cancelButton: { backgroundColor: "#F5F5F5", marginRight: 10 },
+  saveButton: { backgroundColor: "#2E7D32", marginLeft: 10 },
+  disabledButton: { backgroundColor: "#AAA" },
+  cancelButtonText: { color: "#666", fontSize: 16, fontWeight: "600" },
+  saveButtonText: { color: "white", fontSize: 16, fontWeight: "600" },
 });

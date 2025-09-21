@@ -1,4 +1,4 @@
-// src/screens/TimetableScreen.js
+// src/screens/TimetableScreen.js - Firebase Version
 import React, { useState, useEffect } from "react";
 import {
   View,
@@ -10,13 +10,14 @@ import {
   RefreshControl,
   Alert,
 } from "react-native";
-import AsyncStorage from "@react-native-async-storage/async-storage";
+import FirebaseService from "../services/FirebaseService";
 
 export default function TimetableScreen() {
   const [subjects, setSubjects] = useState([]);
   const [selectedDay, setSelectedDay] = useState("Monday");
   const [refreshing, setRefreshing] = useState(false);
   const [currentTime, setCurrentTime] = useState(new Date());
+  const [isOnline, setIsOnline] = useState(true);
 
   const daysOfWeek = [
     "Monday",
@@ -52,16 +53,22 @@ export default function TimetableScreen() {
   useEffect(() => {
     loadTimetable();
 
-    // Update current time every minute
     const timer = setInterval(() => {
       setCurrentTime(new Date());
     }, 60000);
 
-    return () => clearInterval(timer);
+    // Subscribe to real-time updates
+    const unsubscribe = FirebaseService.subscribeToSubjects((subjectsData) => {
+      setSubjects(subjectsData);
+    });
+
+    return () => {
+      clearInterval(timer);
+      if (unsubscribe) unsubscribe();
+    };
   }, []);
 
   useEffect(() => {
-    // Set today as default selected day
     const today = new Date().toLocaleDateString("en", { weekday: "long" });
     if (daysOfWeek.includes(today)) {
       setSelectedDay(today);
@@ -71,10 +78,11 @@ export default function TimetableScreen() {
   const loadTimetable = async () => {
     setRefreshing(true);
     try {
-      const subjectsData = await AsyncStorage.getItem("subjects");
-      if (subjectsData) {
-        setSubjects(JSON.parse(subjectsData));
-      }
+      const subjectsData = await FirebaseService.getSubjects();
+      setSubjects(subjectsData);
+
+      const connected = await FirebaseService.checkConnection();
+      setIsOnline(connected);
     } catch (error) {
       console.log("Error loading timetable:", error);
     }
@@ -126,7 +134,6 @@ export default function TimetableScreen() {
   };
 
   const takeAttendanceForSubject = async (subject) => {
-    // This would navigate to attendance screen with pre-selected subject
     Alert.alert("Take Attendance", `Start attendance for ${subject.name}?`, [
       { text: "Cancel", style: "cancel" },
       {
@@ -199,6 +206,18 @@ export default function TimetableScreen() {
 
   return (
     <SafeAreaView style={styles.container}>
+      {/* Firebase Status */}
+      <View
+        style={[
+          styles.statusBar,
+          isOnline ? styles.onlineBar : styles.offlineBar,
+        ]}
+      >
+        <Text style={styles.statusText}>
+          {isOnline ? "🟢 Firebase Synced" : "🔴 Offline Mode"}
+        </Text>
+      </View>
+
       {/* Day Selector */}
       <ScrollView
         horizontal
@@ -234,7 +253,7 @@ export default function TimetableScreen() {
         })}
       </ScrollView>
 
-      {/* Upcoming Classes (only show for today) */}
+      {/* Upcoming Classes */}
       {selectedDay ===
         new Date().toLocaleDateString("en", { weekday: "long" }) &&
         upcomingClasses.length > 0 && (
@@ -350,18 +369,13 @@ export default function TimetableScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: "#F5F5F5",
-  },
-  daySelector: {
-    backgroundColor: "white",
-    paddingVertical: 15,
-    elevation: 2,
-  },
-  daySelectorContent: {
-    paddingHorizontal: 16,
-  },
+  container: { flex: 1, backgroundColor: "#F5F5F5" },
+  statusBar: { padding: 8, alignItems: "center" },
+  onlineBar: { backgroundColor: "#E8F5E9" },
+  offlineBar: { backgroundColor: "#FFF3E0" },
+  statusText: { fontSize: 12, fontWeight: "600", color: "#333" },
+  daySelector: { backgroundColor: "white", paddingVertical: 15, elevation: 2 },
+  daySelectorContent: { paddingHorizontal: 16 },
   dayButton: {
     paddingHorizontal: 20,
     paddingVertical: 10,
@@ -370,37 +384,18 @@ const styles = StyleSheet.create({
     backgroundColor: "#F5F5F5",
     alignItems: "center",
   },
-  selectedDayButton: {
-    backgroundColor: "#2E7D32",
-  },
-  todayButton: {
-    borderWidth: 2,
-    borderColor: "#FF9800",
-  },
-  dayButtonText: {
-    fontSize: 14,
-    color: "#666",
-    fontWeight: "500",
-  },
-  selectedDayButtonText: {
-    color: "white",
-    fontWeight: "600",
-  },
-  todayButtonText: {
-    color: "#FF9800",
-    fontWeight: "600",
-  },
+  selectedDayButton: { backgroundColor: "#2E7D32" },
+  todayButton: { borderWidth: 2, borderColor: "#FF9800" },
+  dayButtonText: { fontSize: 14, color: "#666", fontWeight: "500" },
+  selectedDayButtonText: { color: "white", fontWeight: "600" },
+  todayButtonText: { color: "#FF9800", fontWeight: "600" },
   todayIndicator: {
     fontSize: 10,
     color: "#FF9800",
     fontWeight: "bold",
     marginTop: 2,
   },
-  upcomingSection: {
-    backgroundColor: "white",
-    padding: 16,
-    elevation: 1,
-  },
+  upcomingSection: { backgroundColor: "white", padding: 16, elevation: 1 },
   upcomingTitle: {
     fontSize: 16,
     fontWeight: "600",
@@ -415,24 +410,10 @@ const styles = StyleSheet.create({
     borderLeftWidth: 4,
     minWidth: 120,
   },
-  upcomingSubject: {
-    fontSize: 14,
-    fontWeight: "600",
-    color: "#333",
-  },
-  upcomingTime: {
-    fontSize: 12,
-    color: "#666",
-    marginTop: 2,
-  },
-  upcomingFaculty: {
-    fontSize: 12,
-    color: "#2E7D32",
-    marginTop: 2,
-  },
-  timetableContainer: {
-    flex: 1,
-  },
+  upcomingSubject: { fontSize: 14, fontWeight: "600", color: "#333" },
+  upcomingTime: { fontSize: 12, color: "#666", marginTop: 2 },
+  upcomingFaculty: { fontSize: 12, color: "#2E7D32", marginTop: 2 },
+  timetableContainer: { flex: 1 },
   timetableHeader: {
     backgroundColor: "white",
     padding: 16,
@@ -442,16 +423,8 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
   },
-  timetableTitle: {
-    fontSize: 18,
-    fontWeight: "bold",
-    color: "#333",
-  },
-  currentTimeDisplay: {
-    fontSize: 16,
-    color: "#2E7D32",
-    fontWeight: "600",
-  },
+  timetableTitle: { fontSize: 18, fontWeight: "bold", color: "#333" },
+  currentTimeDisplay: { fontSize: 16, color: "#2E7D32", fontWeight: "600" },
   timeSlotContainer: {
     flexDirection: "row",
     backgroundColor: "white",
@@ -459,24 +432,10 @@ const styles = StyleSheet.create({
     paddingVertical: 16,
     paddingHorizontal: 16,
   },
-  timeColumn: {
-    width: 100,
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  currentTimeColumn: {
-    backgroundColor: "#E8F5E9",
-    borderRadius: 8,
-  },
-  timeText: {
-    fontSize: 12,
-    color: "#666",
-    fontWeight: "500",
-  },
-  currentTimeText: {
-    color: "#2E7D32",
-    fontWeight: "bold",
-  },
+  timeColumn: { width: 100, justifyContent: "center", alignItems: "center" },
+  currentTimeColumn: { backgroundColor: "#E8F5E9", borderRadius: 8 },
+  timeText: { fontSize: 12, color: "#666", fontWeight: "500" },
+  currentTimeText: { color: "#2E7D32", fontWeight: "bold" },
   nowIndicator: {
     fontSize: 10,
     color: "#2E7D32",
@@ -493,30 +452,16 @@ const styles = StyleSheet.create({
     borderLeftWidth: 4,
     borderLeftColor: "transparent",
   },
-  currentSubjectColumn: {
-    backgroundColor: "#E8F5E9",
-  },
-  subjectName: {
-    fontSize: 14,
-    fontWeight: "600",
-    color: "#333",
-  },
-  facultyName: {
-    fontSize: 12,
-    fontWeight: "500",
-    marginTop: 2,
-  },
+  currentSubjectColumn: { backgroundColor: "#E8F5E9" },
+  subjectName: { fontSize: 14, fontWeight: "600", color: "#333" },
+  facultyName: { fontSize: 12, fontWeight: "500", marginTop: 2 },
   attendancePrompt: {
     fontSize: 12,
     color: "#2E7D32",
     fontStyle: "italic",
     marginTop: 4,
   },
-  freeSlot: {
-    fontSize: 14,
-    color: "#999",
-    fontStyle: "italic",
-  },
+  freeSlot: { fontSize: 14, color: "#999", fontStyle: "italic" },
   legendContainer: {
     backgroundColor: "white",
     margin: 16,
@@ -530,25 +475,10 @@ const styles = StyleSheet.create({
     color: "#333",
     marginBottom: 12,
   },
-  legendGrid: {
-    flexDirection: "column",
-  },
-  legendItem: {
-    flexDirection: "row",
-    alignItems: "center",
-    marginBottom: 8,
-  },
-  legendColor: {
-    width: 16,
-    height: 16,
-    borderRadius: 8,
-    marginRight: 12,
-  },
-  legendText: {
-    fontSize: 14,
-    color: "#333",
-    flex: 1,
-  },
+  legendGrid: { flexDirection: "column" },
+  legendItem: { flexDirection: "row", alignItems: "center", marginBottom: 8 },
+  legendColor: { width: 16, height: 16, borderRadius: 8, marginRight: 12 },
+  legendText: { fontSize: 14, color: "#333", flex: 1 },
   quickStats: {
     backgroundColor: "white",
     margin: 16,
@@ -562,9 +492,5 @@ const styles = StyleSheet.create({
     color: "#333",
     marginBottom: 8,
   },
-  quickStatsText: {
-    fontSize: 14,
-    color: "#666",
-    marginBottom: 4,
-  },
+  quickStatsText: { fontSize: 14, color: "#666", marginBottom: 4 },
 });
