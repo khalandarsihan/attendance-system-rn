@@ -10,7 +10,7 @@ node_modules/
 *.bak
 *.tmp
 src.backup/
-
+src/screens_bkp/
 # IDE / Editor
 .vscode/
 .idea/
