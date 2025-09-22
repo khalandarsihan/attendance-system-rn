@@ -1,4 +1,4 @@
-// src/screens/TimetableScreen.js - Firebase Version
+// src/screens/TimetableScreen.js - Firebase Version (Fixed - No Duplicates)
 import React, { useState, useEffect } from "react";
 import {
   View,
@@ -29,26 +29,105 @@ export default function TimetableScreen() {
     "Sunday",
   ];
 
-  const timeSlots = [
-    "6:30-7:10",
-    "7:15-7:55",
-    "8:00-8:40",
-    "9:30-10:10",
-    "10:15-10:55",
-    "11:00-11:40",
-    "11:45-12:25",
-    "13:40-14:20",
-    "14:25-15:10",
-    "15:15-15:55",
-    "16:00-16:40",
-  ];
-
   const facultyColors = {
     KS: "#2196F3",
     MJ: "#4CAF50",
     JM: "#FF9800",
     SH: "#9C27B0",
   };
+
+  // Helper function to ensure time is in HH:MM format
+  const padTimeString = (timeStr) => {
+    if (!timeStr) return timeStr;
+
+    const parts = timeStr.split(":");
+    if (parts.length === 2) {
+      const hours = parts[0].padStart(2, "0");
+      const minutes = parts[1].padStart(2, "0");
+      return `${hours}:${minutes}`;
+    }
+
+    return timeStr;
+  };
+
+  // Normalize time format function
+  const normalizeTimeFormat = (timeString) => {
+    if (!timeString) return timeString;
+
+    // Handle different time formats
+    let normalizedTime = timeString
+      .replace(/\./g, ":") // Convert dots to colons (13.40 -> 13:40)
+      .replace(/\s*(AM|PM)\s*$/i, "") // Remove AM/PM
+      .trim();
+
+    // Ensure we have the HH:MM-HH:MM format
+    if (normalizedTime.includes("-")) {
+      const [start, end] = normalizedTime.split("-");
+      const normalizedStart = padTimeString(start.trim());
+      const normalizedEnd = padTimeString(end.trim());
+      return `${normalizedStart}-${normalizedEnd}`;
+    }
+
+    return padTimeString(normalizedTime);
+  };
+
+  // Convert time to minutes
+  const timeToMinutes = (timeString) => {
+    const normalizedTime = normalizeTimeFormat(timeString);
+    if (!normalizedTime || !normalizedTime.includes("-")) return 0;
+
+    try {
+      const [startTime] = normalizedTime.split("-");
+      const [hours, minutes] = startTime.split(":").map(Number);
+
+      if (isNaN(hours) || isNaN(minutes)) return 0;
+
+      return hours * 60 + minutes;
+    } catch (error) {
+      console.log("Error converting time to minutes:", timeString, error);
+      return 0;
+    }
+  };
+
+  // Generate time slots dynamically from subjects + predefined common slots
+  const getTimeSlots = () => {
+    const predefinedSlots = [
+      "06:30-07:10",
+      "07:15-07:55",
+      "08:00-08:40",
+      "09:30-10:10",
+      "10:15-10:55",
+      "11:00-11:40",
+      "11:45-12:25",
+      "13:40-14:20",
+      "14:25-15:10",
+      "15:15-15:55",
+      "16:00-16:40",
+    ];
+
+    // Get unique time slots from actual subjects (normalized)
+    const subjectTimeSlots = [
+      ...new Set(subjects.map((subject) => normalizeTimeFormat(subject.time))),
+    ].filter(Boolean);
+
+    // Combine both arrays and normalize all slots to ensure proper deduplication
+    const combinedSlots = [...predefinedSlots, ...subjectTimeSlots];
+
+    // Normalize all slots and deduplicate based on normalized format
+    const normalizedSlots = combinedSlots.map((slot) =>
+      normalizeTimeFormat(slot)
+    );
+    const uniqueSlots = [...new Set(normalizedSlots)];
+
+    // Sort time slots chronologically
+    return uniqueSlots.sort((a, b) => {
+      const timeA = timeToMinutes(a);
+      const timeB = timeToMinutes(b);
+      return timeA - timeB;
+    });
+  };
+
+  const timeSlots = getTimeSlots();
 
   useEffect(() => {
     loadTimetable();
@@ -89,31 +168,55 @@ export default function TimetableScreen() {
     setRefreshing(false);
   };
 
-  const getSubjectForSlot = (day, timeSlot) => {
-    return subjects.find(
-      (subject) => subject.day === day && subject.time === timeSlot
-    );
+  const getSubjectsForSlot = (day, timeSlot) => {
+    return subjects.filter((subject) => {
+      if (subject.day !== day) return false;
+
+      // Normalize both times for comparison
+      const normalizedSubjectTime = normalizeTimeFormat(subject.time);
+      const normalizedTimeSlot = normalizeTimeFormat(timeSlot);
+
+      return normalizedSubjectTime === normalizedTimeSlot;
+    });
   };
 
   const isCurrentTimeSlot = (timeSlot) => {
-    const [startTime, endTime] = timeSlot.split("-");
-    const [startHour, startMin] = startTime.split(":").map(Number);
-    const [endHour, endMin] = endTime.split(":").map(Number);
+    const normalizedTimeSlot = normalizeTimeFormat(timeSlot);
+    if (!normalizedTimeSlot || !normalizedTimeSlot.includes("-")) return false;
 
-    const now = new Date();
-    const currentHour = now.getHours();
-    const currentMin = now.getMinutes();
+    try {
+      const [startTime, endTime] = normalizedTimeSlot.split("-");
+      const [startHour, startMin] = startTime.split(":").map(Number);
+      const [endHour, endMin] = endTime.split(":").map(Number);
 
-    const slotStart = startHour * 60 + startMin;
-    const slotEnd = endHour * 60 + endMin;
-    const currentMinutes = currentHour * 60 + currentMin;
+      // Check if parsing was successful
+      if (
+        isNaN(startHour) ||
+        isNaN(startMin) ||
+        isNaN(endHour) ||
+        isNaN(endMin)
+      ) {
+        return false;
+      }
 
-    return (
-      selectedDay ===
-        new Date().toLocaleDateString("en", { weekday: "long" }) &&
-      currentMinutes >= slotStart &&
-      currentMinutes <= slotEnd
-    );
+      const now = new Date();
+      const currentHour = now.getHours();
+      const currentMin = now.getMinutes();
+
+      const slotStart = startHour * 60 + startMin;
+      const slotEnd = endHour * 60 + endMin;
+      const currentMinutes = currentHour * 60 + currentMin;
+
+      return (
+        selectedDay ===
+          new Date().toLocaleDateString("en", { weekday: "long" }) &&
+        currentMinutes >= slotStart &&
+        currentMinutes <= slotEnd
+      );
+    } catch (error) {
+      console.log("Error parsing time slot:", timeSlot, error);
+      return false;
+    }
   };
 
   const getUpcomingClasses = () => {
@@ -125,11 +228,10 @@ export default function TimetableScreen() {
 
     return todaySubjects
       .filter((subject) => {
-        const [startTime] = subject.time.split("-");
-        const [hours, minutes] = startTime.split(":").map(Number);
-        const subjectStartMinutes = hours * 60 + minutes;
+        const subjectStartMinutes = timeToMinutes(subject.time);
         return subjectStartMinutes > currentMinutes;
       })
+      .sort((a, b) => timeToMinutes(a.time) - timeToMinutes(b.time))
       .slice(0, 3);
   };
 
@@ -149,7 +251,7 @@ export default function TimetableScreen() {
   };
 
   const renderTimeSlot = (timeSlot) => {
-    const subject = getSubjectForSlot(selectedDay, timeSlot);
+    const subjectsInSlot = getSubjectsForSlot(selectedDay, timeSlot);
     const isCurrentSlot = isCurrentTimeSlot(timeSlot);
 
     return (
@@ -165,39 +267,44 @@ export default function TimetableScreen() {
           {isCurrentSlot && <Text style={styles.nowIndicator}>NOW</Text>}
         </View>
 
-        <TouchableOpacity
-          style={[
-            styles.subjectColumn,
-            subject && {
-              backgroundColor: facultyColors[subject.faculty] + "20",
-              borderLeftColor: facultyColors[subject.faculty],
-            },
-            isCurrentSlot && styles.currentSubjectColumn,
-          ]}
-          onPress={() => subject && takeAttendanceForSubject(subject)}
-          disabled={!subject}
-        >
-          {subject ? (
-            <>
-              <Text style={styles.subjectName}>{subject.name}</Text>
-              <Text
+        <View style={styles.subjectsColumn}>
+          {subjectsInSlot.length > 0 ? (
+            subjectsInSlot.map((subject, index) => (
+              <TouchableOpacity
+                key={`${subject.id}-${index}`}
                 style={[
-                  styles.facultyName,
-                  { color: facultyColors[subject.faculty] },
+                  styles.subjectCard,
+                  {
+                    backgroundColor: facultyColors[subject.faculty] + "20",
+                    borderLeftColor: facultyColors[subject.faculty],
+                    marginBottom: index < subjectsInSlot.length - 1 ? 8 : 0,
+                  },
+                  isCurrentSlot && styles.currentSubjectCard,
                 ]}
+                onPress={() => takeAttendanceForSubject(subject)}
               >
-                Faculty: {subject.faculty}
-              </Text>
-              {isCurrentSlot && (
-                <Text style={styles.attendancePrompt}>
-                  Tap to take attendance
+                <Text style={styles.subjectName}>{subject.name}</Text>
+                <Text
+                  style={[
+                    styles.facultyName,
+                    { color: facultyColors[subject.faculty] },
+                  ]}
+                >
+                  Faculty: {subject.faculty}
                 </Text>
-              )}
-            </>
+                {isCurrentSlot && (
+                  <Text style={styles.attendancePrompt}>
+                    Tap to take attendance
+                  </Text>
+                )}
+              </TouchableOpacity>
+            ))
           ) : (
-            <Text style={styles.freeSlot}>Free Period</Text>
+            <View style={styles.freeSlotContainer}>
+              <Text style={styles.freeSlot}>Free Period</Text>
+            </View>
           )}
-        </TouchableOpacity>
+        </View>
       </View>
     );
   };
@@ -351,6 +458,9 @@ export default function TimetableScreen() {
             {subjects.filter((s) => s.day === selectedDay).length}
           </Text>
           <Text style={styles.quickStatsText}>
+            Time Slots Shown: {timeSlots.length}
+          </Text>
+          <Text style={styles.quickStatsText}>
             Faculty Teaching:{" "}
             {
               [
@@ -361,6 +471,9 @@ export default function TimetableScreen() {
                 ),
               ].length
             }
+          </Text>
+          <Text style={styles.quickStatsText}>
+            Total Subjects in System: {subjects.length}
           </Text>
         </View>
       </ScrollView>
@@ -442,17 +555,27 @@ const styles = StyleSheet.create({
     fontWeight: "bold",
     marginTop: 2,
   },
-  subjectColumn: {
+  subjectsColumn: {
     flex: 1,
     paddingLeft: 16,
-    justifyContent: "center",
+    paddingVertical: 8,
+  },
+  subjectCard: {
     borderRadius: 8,
     paddingVertical: 8,
     paddingHorizontal: 12,
     borderLeftWidth: 4,
     borderLeftColor: "transparent",
   },
-  currentSubjectColumn: { backgroundColor: "#E8F5E9" },
+  currentSubjectCard: {
+    backgroundColor: "#E8F5E9",
+  },
+  freeSlotContainer: {
+    borderRadius: 8,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    justifyContent: "center",
+  },
   subjectName: { fontSize: 14, fontWeight: "600", color: "#333" },
   facultyName: { fontSize: 12, fontWeight: "500", marginTop: 2 },
   attendancePrompt: {

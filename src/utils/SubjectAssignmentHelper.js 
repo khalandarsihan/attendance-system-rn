@@ -1,0 +1,431 @@
+// src/utils/SubjectAssignmentHelper.js - Utility functions for subject-student management
+import FirebaseService from "../services/FirebaseService";
+import { Alert } from "react-native";
+
+class SubjectAssignmentHelper {
+  // Validate if students can be assigned to a subject
+  static async validateSubjectAssignment(subjectId, studentIds) {
+    try {
+      const [subjects, students] = await Promise.all([
+        FirebaseService.getSubjects(),
+        FirebaseService.getStudents(),
+      ]);
+
+      const subject = subjects.find((s) => s.id === subjectId);
+      if (!subject) {
+        return { valid: false, error: "Subject not found" };
+      }
+
+      const validStudents = students.filter((s) => studentIds.includes(s.id));
+      if (validStudents.length !== studentIds.length) {
+        return { valid: false, error: "Some students not found" };
+      }
+
+      return { valid: true, subject, students: validStudents };
+    } catch (error) {
+      return { valid: false, error: error.message };
+    }
+  }
+
+  // Bulk assign students to multiple subjects
+  static async bulkAssignStudentsToSubjects(
+    studentIds,
+    subjectIds,
+    showProgress = null
+  ) {
+    try {
+      const students = await FirebaseService.getStudents();
+      let updatedCount = 0;
+      const totalOperations = studentIds.length;
+
+      const updatedStudents = students.map((student) => {
+        if (studentIds.includes(student.id)) {
+          const currentSubjects = student.subjects || [];
+          const newSubjects = [...new Set([...currentSubjects, ...subjectIds])];
+
+          if (newSubjects.length !== currentSubjects.length) {
+            updatedCount++;
+            if (showProgress) {
+              showProgress(updatedCount, totalOperations);
+            }
+
+            return {
+              ...student,
+              subjects: newSubjects,
+              updatedAt: new Date().toISOString(),
+            };
+          }
+        }
+        return student;
+      });
+
+      const result = await FirebaseService.syncStudents(updatedStudents);
+      return { success: result.success, updatedCount };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  }
+
+  // Remove students from multiple subjects
+  static async bulkRemoveStudentsFromSubjects(studentIds, subjectIds) {
+    try {
+      const students = await FirebaseService.getStudents();
+      let updatedCount = 0;
+
+      const updatedStudents = students.map((student) => {
+        if (studentIds.includes(student.id)) {
+          const currentSubjects = student.subjects || [];
+          const newSubjects = currentSubjects.filter(
+            (id) => !subjectIds.includes(id)
+          );
+
+          if (newSubjects.length !== currentSubjects.length) {
+            updatedCount++;
+
+            return {
+              ...student,
+              subjects: newSubjects,
+              updatedAt: new Date().toISOString(),
+            };
+          }
+        }
+        return student;
+      });
+
+      const result = await FirebaseService.syncStudents(updatedStudents);
+      return { success: result.success, updatedCount };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  }
+
+  // Clone subject assignments from one student to another
+  static async cloneStudentSubjects(fromStudentId, toStudentIds) {
+    try {
+      const students = await FirebaseService.getStudents();
+      const sourceStudent = students.find((s) => s.id === fromStudentId);
+
+      if (!sourceStudent) {
+        return { success: false, error: "Source student not found" };
+      }
+
+      const sourceSubjects = sourceStudent.subjects || [];
+      if (sourceSubjects.length === 0) {
+        return {
+          success: false,
+          error: "Source student has no subject assignments",
+        };
+      }
+
+      const updatedStudents = students.map((student) => {
+        if (toStudentIds.includes(student.id)) {
+          return {
+            ...student,
+            subjects: [...sourceSubjects],
+            updatedAt: new Date().toISOString(),
+            clonedFrom: fromStudentId,
+          };
+        }
+        return student;
+      });
+
+      const result = await FirebaseService.syncStudents(updatedStudents);
+      return {
+        success: result.success,
+        subjectsCloned: sourceSubjects.length,
+        studentsUpdated: toStudentIds.length,
+      };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  }
+
+  // Get subject assignment conflicts (students in multiple classes for same time slot)
+  static async getScheduleConflicts() {
+    try {
+      const [students, subjects] = await Promise.all([
+        FirebaseService.getStudents(),
+        FirebaseService.getSubjects(),
+      ]);
+
+      const conflicts = [];
+
+      // Group subjects by day and time
+      const scheduleMap = {};
+      subjects.forEach((subject) => {
+        const key = `${subject.day}-${subject.time}`;
+        if (!scheduleMap[key]) {
+          scheduleMap[key] = [];
+        }
+        scheduleMap[key].push(subject);
+      });
+
+      // Check for students enrolled in conflicting subjects
+      students.forEach((student) => {
+        if (!student.subjects || student.subjects.length <= 1) return;
+
+        const studentSubjects = subjects.filter((s) =>
+          student.subjects.includes(s.id)
+        );
+
+        for (const [timeSlot, subjectsInSlot] of Object.entries(scheduleMap)) {
+          const enrolledInSlot = studentSubjects.filter((s) =>
+            subjectsInSlot.some((slot) => slot.id === s.id)
+          );
+
+          if (enrolledInSlot.length > 1) {
+            conflicts.push({
+              student: {
+                id: student.id,
+                name: student.name,
+                rollNumber: student.rollNumber,
+              },
+              timeSlot,
+              conflictingSubjects: enrolledInSlot.map((s) => ({
+                id: s.id,
+                name: s.name,
+                faculty: s.faculty,
+              })),
+            });
+          }
+        }
+      });
+
+      return { success: true, conflicts };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  }
+
+  // Get enrollment statistics
+  static async getEnrollmentAnalytics() {
+    try {
+      const [students, subjects] = await Promise.all([
+        FirebaseService.getStudents(),
+        FirebaseService.getSubjects(),
+      ]);
+
+      // Subject enrollment stats
+      const subjectStats = subjects
+        .map((subject) => {
+          const enrolledCount = students.filter(
+            (student) =>
+              student.subjects && student.subjects.includes(subject.id)
+          ).length;
+
+          return {
+            subjectId: subject.id,
+            subjectName: subject.name,
+            faculty: subject.faculty,
+            day: subject.day,
+            time: subject.time,
+            enrolledStudents: enrolledCount,
+            enrollmentPercentage:
+              students.length > 0
+                ? Math.round((enrolledCount / students.length) * 100)
+                : 0,
+          };
+        })
+        .sort((a, b) => b.enrolledStudents - a.enrolledStudents);
+
+      // Student enrollment stats
+      const studentStats = students
+        .map((student) => {
+          const enrolledCount = student.subjects ? student.subjects.length : 0;
+
+          return {
+            studentId: student.id,
+            studentName: student.name,
+            rollNumber: student.rollNumber,
+            className: student.className,
+            enrolledSubjects: enrolledCount,
+            enrollmentPercentage:
+              subjects.length > 0
+                ? Math.round((enrolledCount / subjects.length) * 100)
+                : 0,
+          };
+        })
+        .sort((a, b) => b.enrolledSubjects - a.enrolledSubjects);
+
+      // Overall stats
+      const totalEnrollments = students.reduce(
+        (sum, student) =>
+          sum + (student.subjects ? student.subjects.length : 0),
+        0
+      );
+
+      const averageEnrollmentsPerStudent =
+        students.length > 0
+          ? Math.round((totalEnrollments / students.length) * 100) / 100
+          : 0;
+
+      const fullyEnrolledStudents = students.filter(
+        (student) =>
+          student.subjects && student.subjects.length === subjects.length
+      ).length;
+
+      const unenrolledStudents = students.filter(
+        (student) => !student.subjects || student.subjects.length === 0
+      ).length;
+
+      return {
+        success: true,
+        analytics: {
+          subjectStats,
+          studentStats,
+          overview: {
+            totalStudents: students.length,
+            totalSubjects: subjects.length,
+            totalEnrollments,
+            averageEnrollmentsPerStudent,
+            fullyEnrolledStudents,
+            unenrolledStudents,
+            enrollmentRate:
+              students.length > 0
+                ? Math.round(
+                    (totalEnrollments / (students.length * subjects.length)) *
+                      100
+                  )
+                : 0,
+          },
+        },
+      };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  }
+
+  // Auto-assign students to subjects based on class
+  static async autoAssignByClass(className, subjectIds) {
+    try {
+      const students = await FirebaseService.getStudents();
+      const classStudents = students.filter(
+        (student) => student.className === className
+      );
+
+      if (classStudents.length === 0) {
+        return { success: false, error: `No students found in ${className}` };
+      }
+
+      const studentIds = classStudents.map((s) => s.id);
+      const result = await this.bulkAssignStudentsToSubjects(
+        studentIds,
+        subjectIds
+      );
+
+      return {
+        ...result,
+        studentsAffected: classStudents.length,
+        className,
+      };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  }
+
+  // Suggest optimal subject assignments based on patterns
+  static async suggestOptimalAssignments() {
+    try {
+      const analytics = await this.getEnrollmentAnalytics();
+      if (!analytics.success) return analytics;
+
+      const { subjectStats, studentStats } = analytics.analytics;
+      const suggestions = [];
+
+      // Find under-enrolled subjects
+      const underEnrolledSubjects = subjectStats.filter(
+        (s) => s.enrollmentPercentage < 50
+      );
+      if (underEnrolledSubjects.length > 0) {
+        suggestions.push({
+          type: "under_enrollment",
+          title: "Under-Enrolled Subjects",
+          description:
+            "These subjects have low enrollment and may need attention",
+          subjects: underEnrolledSubjects.slice(0, 3),
+          action:
+            "Consider promoting these subjects or reviewing prerequisites",
+        });
+      }
+
+      // Find students with low enrollment
+      const lowEnrollmentStudents = studentStats.filter(
+        (s) => s.enrollmentPercentage < 30
+      );
+      if (lowEnrollmentStudents.length > 0) {
+        suggestions.push({
+          type: "student_low_enrollment",
+          title: "Students with Low Enrollment",
+          description: "These students are enrolled in very few subjects",
+          students: lowEnrollmentStudents.slice(0, 5),
+          action: "Consider enrolling them in more relevant subjects",
+        });
+      }
+
+      // Find schedule conflicts
+      const conflicts = await this.getScheduleConflicts();
+      if (conflicts.success && conflicts.conflicts.length > 0) {
+        suggestions.push({
+          type: "schedule_conflicts",
+          title: "Schedule Conflicts Detected",
+          description:
+            "Students enrolled in multiple subjects at the same time",
+          conflicts: conflicts.conflicts.slice(0, 3),
+          action: "Review and resolve scheduling conflicts",
+        });
+      }
+
+      return { success: true, suggestions };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  }
+
+  // Show detailed conflict resolution options
+  static showConflictResolutionDialog(conflict, onResolve) {
+    const { student, conflictingSubjects } = conflict;
+
+    Alert.alert(
+      "Schedule Conflict",
+      `${student.name} (${
+        student.rollNumber
+      }) is enrolled in multiple subjects at the same time:\n\n${conflictingSubjects
+        .map((s) => `• ${s.name} (${s.faculty})`)
+        .join("\n")}\n\nHow would you like to resolve this?`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Keep First Subject",
+          onPress: () => onResolve(student.id, [conflictingSubjects[0].id]),
+        },
+        {
+          text: "Choose Manually",
+          onPress: () => onResolve(student.id, "manual"),
+        },
+      ]
+    );
+  }
+
+  // Export enrollment data for external analysis
+  static async exportEnrollmentData() {
+    try {
+      const analytics = await this.getEnrollmentAnalytics();
+      if (!analytics.success) return analytics;
+
+      const conflicts = await this.getScheduleConflicts();
+
+      const exportData = {
+        ...analytics.analytics,
+        conflicts: conflicts.success ? conflicts.conflicts : [],
+        exportDate: new Date().toISOString(),
+        version: "2.0",
+      };
+
+      return { success: true, data: exportData };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  }
+}
+
+export default SubjectAssignmentHelper;

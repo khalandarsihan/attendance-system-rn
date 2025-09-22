@@ -1,4 +1,4 @@
-// src/screens/DailySummaryScreen.js - Updated with Firebase Real-time Sync
+// src/screens/DailySummaryScreen.js - Fixed for Firebase version
 import React, { useState, useEffect } from "react";
 import {
   View,
@@ -10,9 +10,10 @@ import {
   RefreshControl,
   Modal,
   FlatList,
+  Alert,
   TextInput,
 } from "react-native";
-import FirebaseService from "../services/FirebaseService";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 
 export default function DailySummaryScreen({ navigation }) {
   const [selectedDate, setSelectedDate] = useState(
@@ -29,8 +30,8 @@ export default function DailySummaryScreen({ navigation }) {
   const [refreshing, setRefreshing] = useState(false);
   const [dateOptions, setDateOptions] = useState([]);
   const [searchStudent, setSearchStudent] = useState("");
-  const [isOnline, setIsOnline] = useState(true);
 
+  // Faculty list with full names
   const facultyList = [
     { code: "all", name: "All Teachers" },
     { code: "KS", name: "Khalandar Sihan Saqaufi" },
@@ -42,23 +43,9 @@ export default function DailySummaryScreen({ navigation }) {
   useEffect(() => {
     loadDailyData();
     generateDateOptions();
-    checkFirebaseConnection();
-
-    // Subscribe to real-time updates
-    const unsubscribe = FirebaseService.subscribeToAttendanceLogs((logs) => {
-      filterAndSetLogs(logs);
-    });
-
-    return () => {
-      if (unsubscribe) unsubscribe();
-    };
   }, [selectedDate, selectedTeacher]);
 
-  const checkFirebaseConnection = async () => {
-    const connected = await FirebaseService.checkConnection();
-    setIsOnline(connected);
-  };
-
+  // Helper function to format delay in hours and minutes
   const formatDelay = (minutes) => {
     if (!minutes || minutes < 60) {
       return `${minutes || 0}min`;
@@ -99,36 +86,31 @@ export default function DailySummaryScreen({ navigation }) {
     setDateOptions(options);
   };
 
-  const filterAndSetLogs = (allLogs) => {
-    let filteredLogs = allLogs.filter((log) => log.date === selectedDate);
-
-    if (selectedTeacher !== "all") {
-      filteredLogs = filteredLogs.filter(
-        (log) => log.faculty === selectedTeacher
-      );
-    }
-
-    setDailyLogs(filteredLogs);
-  };
-
   const loadDailyData = async () => {
     setRefreshing(true);
     try {
-      // Load from Firebase with automatic fallback to local storage
       const [logsData, studentsData, subjectsData] = await Promise.all([
-        FirebaseService.getAttendanceLogs(),
-        FirebaseService.getStudents(),
-        FirebaseService.getSubjects(),
+        AsyncStorage.getItem("attendanceLogs"),
+        AsyncStorage.getItem("students"),
+        AsyncStorage.getItem("subjects"),
       ]);
 
-      // Filter logs by date and teacher
-      filterAndSetLogs(logsData);
-      setStudents(studentsData);
-      setSubjects(subjectsData);
+      const allLogs = logsData ? JSON.parse(logsData) : [];
+      const allStudents = studentsData ? JSON.parse(studentsData) : [];
+      const allSubjects = subjectsData ? JSON.parse(subjectsData) : [];
 
-      // Check connection status
-      const connected = await FirebaseService.checkConnection();
-      setIsOnline(connected);
+      // Filter logs by date and teacher
+      let filteredLogs = allLogs.filter((log) => log.date === selectedDate);
+
+      if (selectedTeacher !== "all") {
+        filteredLogs = filteredLogs.filter(
+          (log) => log.faculty === selectedTeacher
+        );
+      }
+
+      setDailyLogs(filteredLogs);
+      setStudents(allStudents);
+      setSubjects(allSubjects);
     } catch (error) {
       console.log("Error loading daily data:", error);
     }
@@ -150,6 +132,8 @@ export default function DailySummaryScreen({ navigation }) {
   };
 
   const getAttendanceStats = (attendance) => {
+    if (!attendance) return { present: 0, late: 0, absent: 0, total: 0 };
+
     const statuses = Object.values(attendance).map((item) =>
       typeof item === "string" ? item : item.status
     );
@@ -181,8 +165,20 @@ export default function DailySummaryScreen({ navigation }) {
       totalAbsent += stats.absent;
       totalPossible += stats.total;
 
+      // Check session data for late starts and short classes
       if (log.classSession?.isLateStart) lateStarts++;
       if (log.classSession?.isShortClass) shortClasses++;
+
+      // Fallback check using actualDuration vs scheduledDuration
+      if (
+        !log.classSession?.isLateStart &&
+        log.actualDuration &&
+        log.scheduledDuration
+      ) {
+        if (log.actualDuration < log.scheduledDuration * 0.8) {
+          shortClasses++;
+        }
+      }
     });
 
     return {
@@ -201,6 +197,7 @@ export default function DailySummaryScreen({ navigation }) {
     };
   };
 
+  // Get student-wise attendance for selected date/teacher
   const getStudentAttendanceForDay = () => {
     const studentAttendance = {};
 
@@ -216,6 +213,8 @@ export default function DailySummaryScreen({ navigation }) {
     });
 
     dailyLogs.forEach((log) => {
+      if (!log.attendance) return;
+
       Object.entries(log.attendance).forEach(([studentId, attendance]) => {
         if (studentAttendance[studentId]) {
           const status =
@@ -251,11 +250,13 @@ export default function DailySummaryScreen({ navigation }) {
       });
   };
 
+  // Open student detail modal
   const openStudentModal = (student) => {
     setSelectedStudent(student);
     setShowStudentModal(true);
   };
 
+  // Get filtered students for search
   const getFilteredStudents = () => {
     const studentData = getStudentAttendanceForDay();
     if (!searchStudent.trim()) return studentData;
@@ -279,6 +280,36 @@ export default function DailySummaryScreen({ navigation }) {
     });
   };
 
+  const exportDailySummary = async () => {
+    const overview = getDailyOverview();
+    const studentData = getStudentAttendanceForDay();
+
+    const exportData = {
+      date: selectedDate,
+      teacher:
+        selectedTeacher === "all"
+          ? "All Teachers"
+          : getTeacherName(selectedTeacher),
+      overview,
+      classes: dailyLogs.map((log) => ({
+        subjectName: log.subjectName,
+        faculty: log.faculty,
+        scheduledTime: log.scheduledTime,
+        actualDuration: log.actualDuration,
+        attendance: getAttendanceStats(log.attendance),
+      })),
+      students: studentData,
+      exportedAt: new Date().toISOString(),
+    };
+
+    console.log("Daily Summary Export:", exportData);
+    Alert.alert(
+      "Export Complete",
+      `Daily summary exported to console.\n\nDate: ${selectedDate}\nTeacher: ${exportData.teacher}\nClasses: ${overview.totalClasses}\nStudents: ${studentData.length}`,
+      [{ text: "OK" }]
+    );
+  };
+
   const renderClassCard = ({ item: log }) => {
     const stats = getAttendanceStats(log.attendance);
     const isLateStart = log.classSession?.isLateStart;
@@ -298,14 +329,29 @@ export default function DailySummaryScreen({ navigation }) {
             <Text style={styles.timingLabel}>Scheduled:</Text>
             <Text style={styles.timingValue}>{log.scheduledTime}</Text>
           </View>
-          <View style={styles.timingRow}>
-            <Text style={styles.timingLabel}>Started:</Text>
-            <Text style={[styles.timingValue, isLateStart && styles.lateText]}>
-              {formatTime(log.classSession?.startTime)}
-              {isLateStart &&
-                ` (${formatDelay(log.classSession?.delayMinutes)} late)`}
-            </Text>
-          </View>
+          {log.classSession?.startTime && (
+            <View style={styles.timingRow}>
+              <Text style={styles.timingLabel}>Started:</Text>
+              <Text
+                style={[styles.timingValue, isLateStart && styles.lateText]}
+              >
+                {formatTime(log.classSession.startTime)}
+                {isLateStart &&
+                  ` (${formatDelay(log.classSession?.delayMinutes)} late)`}
+              </Text>
+            </View>
+          )}
+          {log.actualDuration && (
+            <View style={styles.timingRow}>
+              <Text style={styles.timingLabel}>Duration:</Text>
+              <Text
+                style={[styles.timingValue, isShortClass && styles.shortText]}
+              >
+                {log.actualDuration} min
+                {isShortClass && " (short)"}
+              </Text>
+            </View>
+          )}
         </View>
 
         <View style={styles.attendanceGrid}>
@@ -335,11 +381,151 @@ export default function DailySummaryScreen({ navigation }) {
               : 0}
             %
           </Text>
-          <Text style={styles.syncStatus}>
-            {log.syncedAt ? "✅ Synced" : "⏳ Pending"}
-          </Text>
         </View>
       </View>
+    );
+  };
+
+  // Render student summary with tap to view details
+  const renderStudentSummary = ({ item: student }) => {
+    const attendancePercentage =
+      student.totalClasses > 0
+        ? Math.round((student.totalPresent / student.totalClasses) * 100)
+        : 0;
+
+    return (
+      <TouchableOpacity
+        style={styles.studentCard}
+        onPress={() => openStudentModal(student)}
+      >
+        <View style={styles.studentHeader}>
+          <Text style={styles.studentName}>{student.name}</Text>
+          <Text style={styles.studentPercentage}>{attendancePercentage}%</Text>
+        </View>
+
+        <Text style={styles.studentDetails}>
+          Roll: {student.rollNumber} • {student.className}
+        </Text>
+
+        <View style={styles.studentStats}>
+          <Text style={styles.studentStat}>P: {student.totalPresent}</Text>
+          <Text style={styles.studentStat}>L: {student.totalLate}</Text>
+          <Text style={styles.studentStat}>A: {student.totalAbsent}</Text>
+          <Text style={styles.studentStat}>Total: {student.totalClasses}</Text>
+        </View>
+
+        <Text style={styles.tapHint}>Tap to view details</Text>
+      </TouchableOpacity>
+    );
+  };
+
+  // Render student detail modal
+  const renderStudentModal = () => {
+    if (!selectedStudent) return null;
+
+    const attendancePercentage =
+      selectedStudent.totalClasses > 0
+        ? Math.round(
+            (selectedStudent.totalPresent / selectedStudent.totalClasses) * 100
+          )
+        : 0;
+
+    return (
+      <Modal
+        visible={showStudentModal}
+        animationType="slide"
+        transparent={true}
+        onRequestClose={() => setShowStudentModal(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.studentModalContent}>
+            <View style={styles.studentModalHeader}>
+              <Text style={styles.studentModalName}>
+                {selectedStudent.name}
+              </Text>
+              <TouchableOpacity
+                style={styles.closeButton}
+                onPress={() => setShowStudentModal(false)}
+              >
+                <Text style={styles.closeButtonText}>×</Text>
+              </TouchableOpacity>
+            </View>
+
+            <Text style={styles.studentModalInfo}>
+              Roll: {selectedStudent.rollNumber} • {selectedStudent.className}
+            </Text>
+
+            <Text style={styles.studentModalDate}>
+              {selectedDate} •{" "}
+              {selectedTeacher === "all"
+                ? "All Teachers"
+                : getTeacherName(selectedTeacher)}
+            </Text>
+
+            <View style={styles.studentModalStats}>
+              <View style={styles.modalStatCard}>
+                <Text style={styles.modalStatNumber}>
+                  {selectedStudent.totalPresent}
+                </Text>
+                <Text style={styles.modalStatLabel}>Present</Text>
+              </View>
+              <View style={styles.modalStatCard}>
+                <Text style={styles.modalStatNumber}>
+                  {selectedStudent.totalLate}
+                </Text>
+                <Text style={styles.modalStatLabel}>Late</Text>
+              </View>
+              <View style={styles.modalStatCard}>
+                <Text style={styles.modalStatNumber}>
+                  {selectedStudent.totalAbsent}
+                </Text>
+                <Text style={styles.modalStatLabel}>Absent</Text>
+              </View>
+              <View style={styles.modalStatCard}>
+                <Text style={styles.modalStatNumber}>
+                  {attendancePercentage}%
+                </Text>
+                <Text style={styles.modalStatLabel}>Rate</Text>
+              </View>
+            </View>
+
+            <Text style={styles.classListTitle}>Class-wise Attendance:</Text>
+            <FlatList
+              data={selectedStudent.classes}
+              keyExtractor={(item, index) => index.toString()}
+              renderItem={({ item }) => (
+                <View style={styles.classAttendanceRow}>
+                  <View style={styles.classAttendanceInfo}>
+                    <Text style={styles.classAttendanceSubject}>
+                      {item.subjectName}
+                    </Text>
+                    <Text style={styles.classAttendanceDetails}>
+                      {item.faculty} • {item.time}
+                    </Text>
+                  </View>
+                  <View
+                    style={[
+                      styles.statusBadge,
+                      item.status === "present" && styles.presentBadge,
+                      item.status === "late" && styles.lateBadge,
+                      item.status === "absent" && styles.absentBadge,
+                    ]}
+                  >
+                    <Text style={styles.statusBadgeText}>
+                      {item.status === "present"
+                        ? "PRESENT"
+                        : item.status === "late"
+                        ? "LATE"
+                        : "ABSENT"}
+                    </Text>
+                  </View>
+                </View>
+              )}
+              style={styles.classAttendanceList}
+            />
+          </View>
+        </View>
+      </Modal>
     );
   };
 
@@ -348,9 +534,9 @@ export default function DailySummaryScreen({ navigation }) {
 
   return (
     <SafeAreaView style={styles.container}>
-      {/* Header */}
+      {/* Enhanced Header with Teacher Filter */}
       <View style={styles.header}>
-        <Text style={styles.title}>Daily Summary {isOnline ? "🟢" : "🔴"}</Text>
+        <Text style={styles.title}>Daily Summary</Text>
         <View style={styles.filterRow}>
           <TouchableOpacity
             style={styles.filterButton}
@@ -374,21 +560,110 @@ export default function DailySummaryScreen({ navigation }) {
             </Text>
           </TouchableOpacity>
         </View>
-        {!isOnline && (
-          <Text style={styles.offlineText}>
-            📡 Offline - showing cached data
-          </Text>
-        )}
       </View>
 
-      {/* Date & Teacher Picker Modals - keeping existing modal code */}
+      {/* Date Picker Modal */}
+      <Modal
+        visible={showDatePicker}
+        animationType="slide"
+        transparent={true}
+        onRequestClose={() => setShowDatePicker(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContent}>
+            <Text style={styles.modalTitle}>Select Date</Text>
+            <FlatList
+              data={dateOptions}
+              keyExtractor={(item) => item.date}
+              renderItem={({ item }) => (
+                <TouchableOpacity
+                  style={[
+                    styles.dateOption,
+                    selectedDate === item.date && styles.selectedDateOption,
+                  ]}
+                  onPress={() => {
+                    setSelectedDate(item.date);
+                    setShowDatePicker(false);
+                  }}
+                >
+                  <Text
+                    style={[
+                      styles.dateOptionText,
+                      selectedDate === item.date && styles.selectedDateText,
+                    ]}
+                  >
+                    {item.display}
+                  </Text>
+                  {item.isToday && <Text style={styles.todayBadge}>TODAY</Text>}
+                </TouchableOpacity>
+              )}
+            />
+            <TouchableOpacity
+              style={styles.modalCloseButton}
+              onPress={() => setShowDatePicker(false)}
+            >
+              <Text style={styles.modalCloseText}>Close</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Teacher Picker Modal */}
+      <Modal
+        visible={showTeacherPicker}
+        animationType="slide"
+        transparent={true}
+        onRequestClose={() => setShowTeacherPicker(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContent}>
+            <Text style={styles.modalTitle}>Select Teacher</Text>
+            <FlatList
+              data={facultyList}
+              keyExtractor={(item) => item.code}
+              renderItem={({ item }) => (
+                <TouchableOpacity
+                  style={[
+                    styles.teacherOption,
+                    selectedTeacher === item.code &&
+                      styles.selectedTeacherOption,
+                  ]}
+                  onPress={() => {
+                    setSelectedTeacher(item.code);
+                    setShowTeacherPicker(false);
+                  }}
+                >
+                  <Text
+                    style={[
+                      styles.teacherOptionText,
+                      selectedTeacher === item.code &&
+                        styles.selectedTeacherText,
+                    ]}
+                  >
+                    {item.name}
+                  </Text>
+                  <Text style={styles.teacherCodeText}>
+                    {item.code === "all" ? "" : `Code: ${item.code}`}
+                  </Text>
+                </TouchableOpacity>
+              )}
+            />
+            <TouchableOpacity
+              style={styles.modalCloseButton}
+              onPress={() => setShowTeacherPicker(false)}
+            >
+              <Text style={styles.modalCloseText}>Close</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
 
       <ScrollView
         refreshControl={
           <RefreshControl refreshing={refreshing} onRefresh={loadDailyData} />
         }
       >
-        {/* Overview Section */}
+        {/* Enhanced Overview Stats */}
         <View style={styles.overviewSection}>
           <View style={styles.overviewHeader}>
             <Text style={styles.sectionTitle}>
@@ -396,29 +671,55 @@ export default function DailySummaryScreen({ navigation }) {
                 ? "All Teachers"
                 : getTeacherName(selectedTeacher)}
             </Text>
+            <TouchableOpacity
+              style={styles.exportButton}
+              onPress={exportDailySummary}
+            >
+              <Text style={styles.exportText}>Export</Text>
+            </TouchableOpacity>
           </View>
 
           <View style={styles.overviewGrid}>
             <View style={styles.overviewCard}>
               <Text style={styles.overviewNumber}>{overview.totalClasses}</Text>
-              <Text style={styles.overviewLabel}>Classes</Text>
+              <Text style={styles.overviewLabel}>Classes Held</Text>
             </View>
             <View style={styles.overviewCard}>
               <Text style={styles.overviewNumber}>
                 {overview.activeFaculty}
               </Text>
-              <Text style={styles.overviewLabel}>Faculty</Text>
+              <Text style={styles.overviewLabel}>Active Faculty</Text>
             </View>
             <View style={styles.overviewCard}>
               <Text style={styles.overviewNumber}>
                 {overview.averageAttendance}%
               </Text>
-              <Text style={styles.overviewLabel}>Avg</Text>
+              <Text style={styles.overviewLabel}>Avg Attendance</Text>
             </View>
             <View style={styles.overviewCard}>
               <Text style={styles.overviewNumber}>{overview.totalPresent}</Text>
-              <Text style={styles.overviewLabel}>Present</Text>
+              <Text style={styles.overviewLabel}>Total Present</Text>
             </View>
+          </View>
+
+          <View style={styles.issuesSection}>
+            {overview.lateStarts > 0 && (
+              <Text style={styles.issueText}>
+                ⚠️ {overview.lateStarts} late starts
+              </Text>
+            )}
+            {overview.shortClasses > 0 && (
+              <Text style={styles.issueText}>
+                ⏱️ {overview.shortClasses} short classes
+              </Text>
+            )}
+            {overview.lateStarts === 0 &&
+              overview.shortClasses === 0 &&
+              overview.totalClasses > 0 && (
+                <Text style={styles.successText}>
+                  ✅ Perfect timing for all classes
+                </Text>
+              )}
           </View>
         </View>
 
@@ -435,12 +736,53 @@ export default function DailySummaryScreen({ navigation }) {
           ) : (
             <View style={styles.emptyState}>
               <Text style={styles.emptyText}>
-                No classes found for {selectedDate}
+                No classes found for{" "}
+                {selectedTeacher === "all"
+                  ? "any teacher"
+                  : getTeacherName(selectedTeacher)}{" "}
+                on this date
+              </Text>
+            </View>
+          )}
+        </View>
+
+        {/* Enhanced Student Summary with Search */}
+        <View style={styles.section}>
+          <View style={styles.studentSectionHeader}>
+            <Text style={styles.sectionTitle}>
+              Student Attendance ({studentSummary.length})
+            </Text>
+            <TextInput
+              style={styles.searchInput}
+              placeholder="Search students..."
+              value={searchStudent}
+              onChangeText={setSearchStudent}
+              clearButtonMode="while-editing"
+              returnKeyType="search"
+            />
+          </View>
+
+          {studentSummary.length > 0 ? (
+            <FlatList
+              data={studentSummary}
+              keyExtractor={(item) => item.id}
+              renderItem={renderStudentSummary}
+              scrollEnabled={false}
+            />
+          ) : (
+            <View style={styles.emptyState}>
+              <Text style={styles.emptyText}>
+                {searchStudent.trim()
+                  ? `No students found matching "${searchStudent}"`
+                  : "No student attendance data"}
               </Text>
             </View>
           )}
         </View>
       </ScrollView>
+
+      {/* Student Detail Modal */}
+      {renderStudentModal()}
     </SafeAreaView>
   );
 }
@@ -478,11 +820,89 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: "600",
   },
-  offlineText: {
-    color: "#FFD700",
-    fontSize: 12,
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(0, 0, 0, 0.5)",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  modalContent: {
+    backgroundColor: "white",
+    borderRadius: 16,
+    padding: 20,
+    margin: 20,
+    maxHeight: "80%",
+    width: "90%",
+  },
+  modalTitle: {
+    fontSize: 18,
+    fontWeight: "bold",
+    color: "#333",
+    marginBottom: 16,
     textAlign: "center",
-    marginTop: 8,
+  },
+  dateOption: {
+    backgroundColor: "#F8F9FA",
+    padding: 16,
+    borderRadius: 8,
+    marginBottom: 8,
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  selectedDateOption: {
+    backgroundColor: "#1565C0",
+  },
+  dateOptionText: {
+    fontSize: 16,
+    color: "#333",
+    flex: 1,
+  },
+  selectedDateText: {
+    color: "white",
+    fontWeight: "600",
+  },
+  todayBadge: {
+    backgroundColor: "#4CAF50",
+    color: "white",
+    fontSize: 10,
+    fontWeight: "bold",
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 4,
+  },
+  teacherOption: {
+    backgroundColor: "#F8F9FA",
+    padding: 16,
+    borderRadius: 8,
+    marginBottom: 8,
+  },
+  selectedTeacherOption: {
+    backgroundColor: "#1565C0",
+  },
+  teacherOptionText: {
+    fontSize: 16,
+    color: "#333",
+    fontWeight: "600",
+  },
+  selectedTeacherText: {
+    color: "white",
+  },
+  teacherCodeText: {
+    fontSize: 12,
+    color: "#666",
+    marginTop: 4,
+  },
+  modalCloseButton: {
+    backgroundColor: "#1565C0",
+    padding: 12,
+    borderRadius: 8,
+    alignItems: "center",
+    marginTop: 16,
+  },
+  modalCloseText: {
+    color: "white",
+    fontSize: 16,
     fontWeight: "600",
   },
   overviewSection: {
@@ -498,15 +918,22 @@ const styles = StyleSheet.create({
     alignItems: "center",
     marginBottom: 16,
   },
-  sectionTitle: {
-    fontSize: 18,
-    fontWeight: "bold",
-    color: "#333",
+  exportButton: {
+    backgroundColor: "#4CAF50",
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 6,
+  },
+  exportText: {
+    color: "white",
+    fontSize: 12,
+    fontWeight: "600",
   },
   overviewGrid: {
     flexDirection: "row",
     flexWrap: "wrap",
     justifyContent: "space-between",
+    marginBottom: 16,
   },
   overviewCard: {
     backgroundColor: "#F8F9FA",
@@ -525,9 +952,45 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: "#666",
     marginTop: 4,
+    textAlign: "center",
+  },
+  issuesSection: {
+    marginTop: 8,
+  },
+  issueText: {
+    fontSize: 14,
+    color: "#FF5722",
+    marginBottom: 4,
+  },
+  successText: {
+    fontSize: 14,
+    color: "#4CAF50",
+    fontWeight: "500",
   },
   section: {
     margin: 16,
+  },
+  sectionTitle: {
+    fontSize: 18,
+    fontWeight: "bold",
+    color: "#333",
+    marginBottom: 12,
+  },
+  studentSectionHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 16,
+  },
+  searchInput: {
+    backgroundColor: "white",
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    fontSize: 14,
+    borderWidth: 1,
+    borderColor: "#DDD",
+    flex: 0.4,
   },
   classCard: {
     backgroundColor: "white",
@@ -566,14 +1029,19 @@ const styles = StyleSheet.create({
   timingLabel: {
     fontSize: 14,
     color: "#666",
+    width: 80,
   },
   timingValue: {
     fontSize: 14,
     color: "#333",
     fontWeight: "500",
+    flex: 1,
   },
   lateText: {
     color: "#FF5722",
+  },
+  shortText: {
+    color: "#FF9800",
   },
   attendanceGrid: {
     flexDirection: "row",
@@ -612,18 +1080,182 @@ const styles = StyleSheet.create({
     paddingTop: 8,
     borderTopWidth: 1,
     borderTopColor: "#E0E0E0",
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
   },
   attendancePercentage: {
     fontSize: 14,
     fontWeight: "600",
     color: "#4CAF50",
+    textAlign: "center",
   },
-  syncStatus: {
+  studentCard: {
+    backgroundColor: "white",
+    borderRadius: 12,
+    padding: 16,
+    marginBottom: 12,
+    elevation: 2,
+  },
+  studentHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 8,
+  },
+  studentName: {
+    fontSize: 16,
+    fontWeight: "600",
+    color: "#333",
+    flex: 1,
+  },
+  studentPercentage: {
+    fontSize: 18,
+    fontWeight: "bold",
+    color: "#4CAF50",
+  },
+  studentDetails: {
+    fontSize: 14,
+    color: "#666",
+    marginBottom: 12,
+  },
+  studentStats: {
+    flexDirection: "row",
+    justifyContent: "space-around",
+    marginBottom: 8,
+    backgroundColor: "#F8F9FA",
+    borderRadius: 8,
+    paddingVertical: 8,
+  },
+  studentStat: {
+    fontSize: 14,
+    fontWeight: "500",
+    color: "#333",
+  },
+  tapHint: {
     fontSize: 12,
-    color: "#999",
+    color: "#1565C0",
+    fontStyle: "italic",
+    textAlign: "center",
+  },
+  studentModalContent: {
+    backgroundColor: "white",
+    borderRadius: 16,
+    padding: 20,
+    margin: 20,
+    maxHeight: "90%",
+    width: "95%",
+  },
+  studentModalHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 16,
+    paddingBottom: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: "#E0E0E0",
+  },
+  studentModalName: {
+    fontSize: 20,
+    fontWeight: "bold",
+    color: "#333",
+    flex: 1,
+  },
+  closeButton: {
+    backgroundColor: "#FF5722",
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  closeButtonText: {
+    color: "white",
+    fontSize: 18,
+    fontWeight: "bold",
+  },
+  studentModalInfo: {
+    fontSize: 16,
+    color: "#666",
+    marginBottom: 8,
+  },
+  studentModalDate: {
+    fontSize: 14,
+    color: "#1565C0",
+    fontWeight: "500",
+    marginBottom: 20,
+  },
+  studentModalStats: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    marginBottom: 20,
+  },
+  modalStatCard: {
+    backgroundColor: "#F8F9FA",
+    borderRadius: 8,
+    padding: 12,
+    alignItems: "center",
+    flex: 1,
+    marginHorizontal: 2,
+  },
+  modalStatNumber: {
+    fontSize: 20,
+    fontWeight: "bold",
+    color: "#1565C0",
+  },
+  modalStatLabel: {
+    fontSize: 12,
+    color: "#666",
+    marginTop: 4,
+  },
+  classListTitle: {
+    fontSize: 16,
+    fontWeight: "600",
+    color: "#333",
+    marginBottom: 12,
+  },
+  classAttendanceList: {
+    maxHeight: 300,
+  },
+  classAttendanceRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    backgroundColor: "#F8F9FA",
+    padding: 12,
+    borderRadius: 8,
+    marginBottom: 8,
+  },
+  classAttendanceInfo: {
+    flex: 1,
+  },
+  classAttendanceSubject: {
+    fontSize: 14,
+    fontWeight: "600",
+    color: "#333",
+  },
+  classAttendanceDetails: {
+    fontSize: 12,
+    color: "#666",
+    marginTop: 2,
+  },
+  statusBadge: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 6,
+    minWidth: 70,
+    alignItems: "center",
+  },
+  presentBadge: {
+    backgroundColor: "#4CAF50",
+  },
+  lateBadge: {
+    backgroundColor: "#FF9800",
+  },
+  absentBadge: {
+    backgroundColor: "#F44336",
+  },
+  statusBadgeText: {
+    color: "white",
+    fontSize: 10,
+    fontWeight: "bold",
   },
   emptyState: {
     backgroundColor: "white",
@@ -633,7 +1265,8 @@ const styles = StyleSheet.create({
     elevation: 1,
   },
   emptyText: {
-    color: "#999",
     fontSize: 16,
+    color: "#999",
+    textAlign: "center",
   },
 });

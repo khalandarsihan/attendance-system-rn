@@ -1,4 +1,4 @@
-// src/screens/AttendanceScreen.js - Complete Firebase Version
+// src/screens/AttendanceScreen.js - Fixed for bulk imported subjects
 import React, { useState, useEffect } from "react";
 import {
   View,
@@ -10,20 +10,20 @@ import {
   SafeAreaView,
   Modal,
 } from "react-native";
-import FirebaseService from "../services/FirebaseService";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 
-export default function AttendanceScreen() {
+export default function AttendanceScreen({ navigation }) {
   const [subjects, setSubjects] = useState([]);
   const [selectedSubject, setSelectedSubject] = useState(null);
   const [students, setStudents] = useState([]);
   const [attendance, setAttendance] = useState({});
-  const [showSubjectModal, setShowSubjectModal] = useState(true);
+  const [showSubjectModal, setShowSubjectModal] = useState(false);
+  const [currentTime, setCurrentTime] = useState(new Date());
   const [classStarted, setClassStarted] = useState(false);
   const [startTime, setStartTime] = useState(null);
-  const [currentTime, setCurrentTime] = useState(new Date());
   const [date] = useState(new Date().toISOString().split("T")[0]);
-  const [isSyncing, setIsSyncing] = useState(false);
 
+  // Update current time every minute
   useEffect(() => {
     const timer = setInterval(() => {
       setCurrentTime(new Date());
@@ -33,37 +33,126 @@ export default function AttendanceScreen() {
 
   useEffect(() => {
     loadSubjects();
-    loadStudents();
   }, []);
+
+  // Add focus listener to reload subjects when screen comes into focus
+  useEffect(() => {
+    const unsubscribe = navigation.addListener("focus", () => {
+      loadSubjects();
+    });
+
+    return unsubscribe;
+  }, [navigation]);
 
   useEffect(() => {
     if (selectedSubject) {
+      loadStudents();
       loadAttendanceForSubject();
     }
   }, [selectedSubject]);
 
   const loadSubjects = async () => {
     try {
-      const subjectsData = await FirebaseService.getSubjects();
-      setSubjects(subjectsData);
+      const subjectsData = await AsyncStorage.getItem("subjects");
+      console.log("Loading subjects from storage:", subjectsData); // Debug log
 
-      if (subjectsData.length === 0) {
+      if (subjectsData) {
+        const subjectsList = JSON.parse(subjectsData);
+        console.log("Parsed subjects:", subjectsList); // Debug log
+        setSubjects(subjectsList);
+
+        // If we have subjects and no subject is selected, show modal
+        if (subjectsList.length > 0 && !selectedSubject) {
+          setShowSubjectModal(true);
+        } else if (subjectsList.length === 0) {
+          setShowSubjectModal(false);
+          Alert.alert(
+            "No Subjects Found",
+            "Please add subjects first using Bulk Import or Subject Management.",
+            [{ text: "OK" }]
+          );
+        }
+      } else {
+        // No subjects in storage
         setShowSubjectModal(false);
         Alert.alert(
           "No Subjects Found",
-          "Please add subjects first using Bulk Import.",
-          [{ text: "OK" }]
+          "Please add subjects first using Bulk Import from the Dashboard.",
+          [
+            {
+              text: "Go to Bulk Import",
+              onPress: () => navigation.navigate("BulkImport"),
+            },
+            { text: "Cancel" },
+          ]
         );
       }
     } catch (error) {
       console.log("Error loading subjects:", error);
+      Alert.alert("Error", "Failed to load subjects. Please try again.");
     }
   };
 
   const loadStudents = async () => {
     try {
-      const studentsData = await FirebaseService.getStudents();
-      setStudents(studentsData);
+      const studentsData = await AsyncStorage.getItem("students");
+      if (studentsData) {
+        setStudents(JSON.parse(studentsData));
+      } else {
+        // Keep existing default students if no students in storage
+        const defaultStudents = [
+          {
+            id: "1",
+            name: "Ahmed Ali",
+            rollNumber: "ST001",
+            className: "Class A",
+          },
+          {
+            id: "2",
+            name: "Fatima Khan",
+            rollNumber: "ST002",
+            className: "Class A",
+          },
+          {
+            id: "3",
+            name: "Hassan Sheikh",
+            rollNumber: "ST003",
+            className: "Class B",
+          },
+          {
+            id: "4",
+            name: "Aisha Rahman",
+            rollNumber: "ST004",
+            className: "Class B",
+          },
+          {
+            id: "5",
+            name: "Omar Abdullah",
+            rollNumber: "ST005",
+            className: "Class A",
+          },
+          {
+            id: "6",
+            name: "Zara Malik",
+            rollNumber: "ST006",
+            className: "Class A",
+          },
+          {
+            id: "7",
+            name: "Ali Hassan",
+            rollNumber: "ST007",
+            className: "Class B",
+          },
+          {
+            id: "8",
+            name: "Maryam Ahmed",
+            rollNumber: "ST008",
+            className: "Class B",
+          },
+        ];
+        setStudents(defaultStudents);
+        await AsyncStorage.setItem("students", JSON.stringify(defaultStudents));
+      }
     } catch (error) {
       console.log("Error loading students:", error);
     }
@@ -71,16 +160,20 @@ export default function AttendanceScreen() {
 
   const loadAttendanceForSubject = async () => {
     try {
-      const attendanceData = await FirebaseService.getAttendanceForDate(date);
-
-      if (attendanceData[selectedSubject.id]) {
-        const parsedData = attendanceData[selectedSubject.id];
-        setAttendance(parsedData.attendance || {});
+      const attendanceKey = `attendance_${selectedSubject.id}_${date}`;
+      const attendanceData = await AsyncStorage.getItem(attendanceKey);
+      if (attendanceData) {
+        const parsedData = JSON.parse(attendanceData);
+        setAttendance(parsedData.attendance || parsedData);
         if (parsedData.startTime) {
           setStartTime(parsedData.startTime);
           setClassStarted(true);
+        } else {
+          setClassStarted(false);
+          setStartTime(null);
         }
       } else {
+        // No attendance data for this subject today
         setAttendance({});
         setClassStarted(false);
         setStartTime(null);
@@ -91,6 +184,7 @@ export default function AttendanceScreen() {
   };
 
   const selectSubject = (subject) => {
+    console.log("Selected subject:", subject); // Debug log
     setSelectedSubject(subject);
     setShowSubjectModal(false);
   };
@@ -100,6 +194,7 @@ export default function AttendanceScreen() {
     setStartTime(now.toISOString());
     setClassStarted(true);
 
+    // Check if class is starting late
     if (selectedSubject.time) {
       const [scheduledStartTime] = selectedSubject.time.split("-");
       const [hours, minutes] = scheduledStartTime.split(":").map(Number);
@@ -143,8 +238,6 @@ export default function AttendanceScreen() {
       return;
     }
 
-    setIsSyncing(true);
-
     try {
       const attendanceData = {
         date,
@@ -158,24 +251,29 @@ export default function AttendanceScreen() {
         savedAt: new Date().toISOString(),
       };
 
-      // Save to Firebase
-      const result = await FirebaseService.saveAttendance(attendanceData);
+      // Save subject-specific attendance
+      const attendanceKey = `attendance_${selectedSubject.id}_${date}`;
+      await AsyncStorage.setItem(attendanceKey, JSON.stringify(attendanceData));
 
-      if (result.success) {
-        Alert.alert(
-          "Success",
-          result.offline
-            ? "Attendance saved locally. Will sync when online."
-            : `Attendance saved and synced to Firebase!`
-        );
-      } else {
-        Alert.alert("Error", "Failed to save attendance");
-      }
+      // Also save in general attendance log for reports
+      const existingLogs = await AsyncStorage.getItem("attendanceLogs");
+      const logs = existingLogs ? JSON.parse(existingLogs) : [];
+
+      // Remove existing entry for same subject+date if exists
+      const filteredLogs = logs.filter(
+        (log) => !(log.subjectId === selectedSubject.id && log.date === date)
+      );
+
+      filteredLogs.push(attendanceData);
+      await AsyncStorage.setItem(
+        "attendanceLogs",
+        JSON.stringify(filteredLogs)
+      );
+
+      Alert.alert("Success", `Attendance saved for ${selectedSubject.name}!`);
     } catch (error) {
       Alert.alert("Error", "Failed to save attendance");
     }
-
-    setIsSyncing(false);
   };
 
   const getAttendanceCount = () => {
@@ -268,8 +366,9 @@ export default function AttendanceScreen() {
 
   return (
     <SafeAreaView style={styles.container}>
+      {/* Subject Selection Modal */}
       <Modal
-        visible={showSubjectModal && subjects.length > 0}
+        visible={showSubjectModal}
         animationType="slide"
         transparent={true}
         onRequestClose={() => {
@@ -281,27 +380,61 @@ export default function AttendanceScreen() {
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
             <Text style={styles.modalTitle}>Select Subject</Text>
-            <FlatList
-              data={subjects}
-              keyExtractor={(item) => item.id}
-              renderItem={({ item }) => (
+            <Text style={styles.modalSubtitle}>
+              {subjects.length} subjects available
+            </Text>
+
+            {subjects.length > 0 ? (
+              <FlatList
+                data={subjects}
+                keyExtractor={(item) => item.id}
+                renderItem={({ item }) => (
+                  <TouchableOpacity
+                    style={styles.subjectOption}
+                    onPress={() => selectSubject(item)}
+                  >
+                    <Text style={styles.subjectOptionName}>{item.name}</Text>
+                    <Text style={styles.subjectOptionDetails}>
+                      Faculty: {item.faculty} • {item.day} • {item.time}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+                showsVerticalScrollIndicator={false}
+              />
+            ) : (
+              <View style={styles.noSubjectsContainer}>
+                <Text style={styles.noSubjectsText}>
+                  No subjects found. Please import subjects first.
+                </Text>
                 <TouchableOpacity
-                  style={styles.subjectOption}
-                  onPress={() => selectSubject(item)}
+                  style={styles.importButton}
+                  onPress={() => {
+                    setShowSubjectModal(false);
+                    navigation.navigate("BulkImport");
+                  }}
                 >
-                  <Text style={styles.subjectOptionName}>{item.name}</Text>
-                  <Text style={styles.subjectOptionDetails}>
-                    Faculty: {item.faculty} • {item.day} • {item.time}
-                  </Text>
+                  <Text style={styles.importButtonText}>Import Subjects</Text>
                 </TouchableOpacity>
-              )}
-            />
+              </View>
+            )}
+
+            {subjects.length > 0 && (
+              <TouchableOpacity
+                style={styles.refreshButton}
+                onPress={() => {
+                  loadSubjects();
+                }}
+              >
+                <Text style={styles.refreshButtonText}>Refresh Subjects</Text>
+              </TouchableOpacity>
+            )}
           </View>
         </View>
       </Modal>
 
       {selectedSubject ? (
         <>
+          {/* Header */}
           <View style={styles.header}>
             <TouchableOpacity
               style={styles.changeSubjectButton}
@@ -322,11 +455,9 @@ export default function AttendanceScreen() {
                 minute: "2-digit",
               })}
             </Text>
-            {isSyncing && (
-              <Text style={styles.syncingText}>⚡ Syncing to Firebase...</Text>
-            )}
           </View>
 
+          {/* Class Session Control */}
           <View style={styles.sessionControls}>
             {!classStarted ? (
               <TouchableOpacity
@@ -343,6 +474,7 @@ export default function AttendanceScreen() {
             )}
           </View>
 
+          {/* Stats */}
           <View style={styles.statsContainer}>
             <View style={styles.statItem}>
               <Text style={styles.statNumber}>{stats.present}</Text>
@@ -362,6 +494,7 @@ export default function AttendanceScreen() {
             </View>
           </View>
 
+          {/* Students List */}
           <FlatList
             data={students}
             keyExtractor={(item) => item.id}
@@ -370,25 +503,31 @@ export default function AttendanceScreen() {
             showsVerticalScrollIndicator={false}
           />
 
+          {/* Save Button */}
           <TouchableOpacity
-            style={[
-              styles.saveButton,
-              (!classStarted || isSyncing) && styles.disabledButton,
-            ]}
+            style={[styles.saveButton, !classStarted && styles.disabledButton]}
             onPress={saveAttendance}
-            disabled={!classStarted || isSyncing}
+            disabled={!classStarted}
           >
-            <Text style={styles.saveButtonText}>
-              {isSyncing ? "Syncing..." : "Save & Sync Attendance"}
-            </Text>
+            <Text style={styles.saveButtonText}>Save Attendance</Text>
           </TouchableOpacity>
         </>
       ) : (
         <View style={styles.noSubjectContainer}>
           <Text style={styles.noSubjectTitle}>No Subject Selected</Text>
           <Text style={styles.noSubjectText}>
-            Please add subjects first using Bulk Import from the Dashboard.
+            {subjects.length === 0
+              ? "Please add subjects first using Bulk Import from the Dashboard."
+              : "Please select a subject to take attendance."}
           </Text>
+          <TouchableOpacity
+            style={styles.goToBulkImportButton}
+            onPress={() => navigation.navigate("BulkImport")}
+          >
+            <Text style={styles.goToBulkImportText}>
+              {subjects.length === 0 ? "Go to Bulk Import" : "Refresh & Select"}
+            </Text>
+          </TouchableOpacity>
         </View>
       )}
     </SafeAreaView>
@@ -396,7 +535,10 @@ export default function AttendanceScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: "#F5F5F5" },
+  container: {
+    flex: 1,
+    backgroundColor: "#F5F5F5",
+  },
   modalOverlay: {
     flex: 1,
     backgroundColor: "rgba(0, 0, 0, 0.5)",
@@ -415,6 +557,12 @@ const styles = StyleSheet.create({
     fontSize: 20,
     fontWeight: "bold",
     color: "#333",
+    marginBottom: 8,
+    textAlign: "center",
+  },
+  modalSubtitle: {
+    fontSize: 14,
+    color: "#666",
     marginBottom: 20,
     textAlign: "center",
   },
@@ -426,9 +574,54 @@ const styles = StyleSheet.create({
     borderLeftWidth: 4,
     borderLeftColor: "#2E7D32",
   },
-  subjectOptionName: { fontSize: 16, fontWeight: "600", color: "#333" },
-  subjectOptionDetails: { fontSize: 14, color: "#666", marginTop: 4 },
-  header: { backgroundColor: "#2E7D32", padding: 20, alignItems: "center" },
+  subjectOptionName: {
+    fontSize: 16,
+    fontWeight: "600",
+    color: "#333",
+  },
+  subjectOptionDetails: {
+    fontSize: 14,
+    color: "#666",
+    marginTop: 4,
+  },
+  noSubjectsContainer: {
+    alignItems: "center",
+    padding: 20,
+  },
+  noSubjectsText: {
+    fontSize: 16,
+    color: "#666",
+    textAlign: "center",
+    marginBottom: 16,
+  },
+  importButton: {
+    backgroundColor: "#2E7D32",
+    paddingHorizontal: 20,
+    paddingVertical: 12,
+    borderRadius: 8,
+  },
+  importButtonText: {
+    color: "white",
+    fontSize: 16,
+    fontWeight: "600",
+  },
+  refreshButton: {
+    backgroundColor: "#1565C0",
+    padding: 12,
+    borderRadius: 8,
+    alignItems: "center",
+    marginTop: 16,
+  },
+  refreshButtonText: {
+    color: "white",
+    fontSize: 14,
+    fontWeight: "600",
+  },
+  header: {
+    backgroundColor: "#2E7D32",
+    padding: 20,
+    alignItems: "center",
+  },
   changeSubjectButton: {
     backgroundColor: "rgba(255, 255, 255, 0.2)",
     paddingHorizontal: 12,
@@ -437,7 +630,10 @@ const styles = StyleSheet.create({
     alignSelf: "flex-end",
     marginBottom: 10,
   },
-  changeSubjectText: { color: "white", fontSize: 14 },
+  changeSubjectText: {
+    color: "white",
+    fontSize: 14,
+  },
   subjectTitle: {
     fontSize: 20,
     fontWeight: "bold",
@@ -456,12 +652,6 @@ const styles = StyleSheet.create({
     textAlign: "center",
     marginTop: 8,
   },
-  syncingText: {
-    fontSize: 12,
-    color: "#FFD700",
-    marginTop: 4,
-    fontWeight: "600",
-  },
   sessionControls: {
     backgroundColor: "white",
     padding: 16,
@@ -474,8 +664,16 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     alignItems: "center",
   },
-  startClassText: { color: "white", fontSize: 16, fontWeight: "600" },
-  sessionText: { fontSize: 16, color: "#333", textAlign: "center" },
+  startClassText: {
+    color: "white",
+    fontSize: 16,
+    fontWeight: "600",
+  },
+  sessionText: {
+    fontSize: 16,
+    color: "#333",
+    textAlign: "center",
+  },
   statsContainer: {
     flexDirection: "row",
     backgroundColor: "white",
@@ -483,10 +681,24 @@ const styles = StyleSheet.create({
     justifyContent: "space-around",
     elevation: 2,
   },
-  statItem: { alignItems: "center" },
-  statNumber: { fontSize: 20, fontWeight: "bold", color: "#2E7D32" },
-  statLabel: { fontSize: 12, color: "#666", marginTop: 4 },
-  list: { flex: 1, paddingHorizontal: 16, paddingTop: 16 },
+  statItem: {
+    alignItems: "center",
+  },
+  statNumber: {
+    fontSize: 20,
+    fontWeight: "bold",
+    color: "#2E7D32",
+  },
+  statLabel: {
+    fontSize: 12,
+    color: "#666",
+    marginTop: 4,
+  },
+  list: {
+    flex: 1,
+    paddingHorizontal: 16,
+    paddingTop: 16,
+  },
   studentCard: {
     flexDirection: "row",
     justifyContent: "space-between",
@@ -497,16 +709,28 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     elevation: 2,
   },
-  studentInfo: { flex: 1 },
-  studentName: { fontSize: 16, fontWeight: "600", color: "#333" },
-  studentDetails: { fontSize: 14, color: "#666", marginTop: 2 },
+  studentInfo: {
+    flex: 1,
+  },
+  studentName: {
+    fontSize: 16,
+    fontWeight: "600",
+    color: "#333",
+  },
+  studentDetails: {
+    fontSize: 14,
+    color: "#666",
+    marginTop: 2,
+  },
   timestampText: {
     fontSize: 12,
     color: "#2E7D32",
     marginTop: 4,
     fontStyle: "italic",
   },
-  attendanceButtons: { flexDirection: "row" },
+  attendanceButtons: {
+    flexDirection: "row",
+  },
   statusButton: {
     width: 40,
     height: 40,
@@ -516,11 +740,28 @@ const styles = StyleSheet.create({
     marginLeft: 8,
     borderWidth: 2,
   },
-  presentButton: { borderColor: "#4CAF50", backgroundColor: "#E8F5E8" },
-  absentButton: { borderColor: "#F44336", backgroundColor: "#FFEBEE" },
-  lateButton: { borderColor: "#FF9800", backgroundColor: "#FFF3E0" },
-  activeButton: { opacity: 1, elevation: 3, transform: [{ scale: 1.1 }] },
-  buttonText: { color: "#333", fontWeight: "bold", fontSize: 16 },
+  presentButton: {
+    borderColor: "#4CAF50",
+    backgroundColor: "#E8F5E8",
+  },
+  absentButton: {
+    borderColor: "#F44336",
+    backgroundColor: "#FFEBEE",
+  },
+  lateButton: {
+    borderColor: "#FF9800",
+    backgroundColor: "#FFF3E0",
+  },
+  activeButton: {
+    opacity: 1,
+    elevation: 3,
+    transform: [{ scale: 1.1 }],
+  },
+  buttonText: {
+    color: "#333",
+    fontWeight: "bold",
+    fontSize: 16,
+  },
   saveButton: {
     backgroundColor: "#2E7D32",
     padding: 16,
@@ -529,8 +770,14 @@ const styles = StyleSheet.create({
     margin: 16,
     elevation: 3,
   },
-  disabledButton: { backgroundColor: "#AAA" },
-  saveButtonText: { color: "white", fontSize: 18, fontWeight: "bold" },
+  disabledButton: {
+    backgroundColor: "#AAA",
+  },
+  saveButtonText: {
+    color: "white",
+    fontSize: 18,
+    fontWeight: "bold",
+  },
   noSubjectContainer: {
     flex: 1,
     justifyContent: "center",
@@ -543,5 +790,21 @@ const styles = StyleSheet.create({
     color: "#666",
     marginBottom: 16,
   },
-  noSubjectText: { fontSize: 16, color: "#999", textAlign: "center" },
+  noSubjectText: {
+    fontSize: 16,
+    color: "#999",
+    textAlign: "center",
+    marginBottom: 24,
+  },
+  goToBulkImportButton: {
+    backgroundColor: "#2E7D32",
+    paddingHorizontal: 24,
+    paddingVertical: 12,
+    borderRadius: 8,
+  },
+  goToBulkImportText: {
+    color: "white",
+    fontSize: 16,
+    fontWeight: "600",
+  },
 });
