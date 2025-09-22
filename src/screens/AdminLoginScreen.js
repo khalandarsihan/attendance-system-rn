@@ -1,4 +1,4 @@
-// src/screens/AdminLoginScreen.js - Firebase Version with Connection Check
+// src/screens/AdminLoginScreen.js - Cleaned Version (No Firebase Messages)
 import React, { useState, useEffect } from "react";
 import {
   View,
@@ -16,16 +16,6 @@ export default function AdminLoginScreen({ navigation }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [isLoading, setIsLoading] = useState(false);
-  const [isOnline, setIsOnline] = useState(null);
-
-  useEffect(() => {
-    checkFirebaseConnection();
-  }, []);
-
-  const checkFirebaseConnection = async () => {
-    const connected = await FirebaseService.checkConnection();
-    setIsOnline(connected);
-  };
 
   const adminCredentials = {
     username: "admin",
@@ -61,26 +51,15 @@ export default function AdminLoginScreen({ navigation }) {
       try {
         await createAdminSession();
 
-        // Check Firebase and sync data
-        const connected = await FirebaseService.checkConnection();
+        // Sync data in background (no need to show Firebase status)
+        FirebaseService.syncPendingData().catch(console.log);
 
-        if (connected) {
-          // Sync any pending local data to Firebase
-          await FirebaseService.syncPendingData();
-        }
-
-        Alert.alert(
-          "Login Successful",
-          connected
-            ? "Welcome to TechEthica Admin Panel\n✅ Firebase Connected"
-            : "Welcome to TechEthica Admin Panel\n⚠️ Offline Mode (Will sync when online)",
-          [
-            {
-              text: "Continue",
-              onPress: () => navigation.replace("AdminPanel"),
-            },
-          ]
-        );
+        Alert.alert("Login Successful", "Welcome to TechEthica Admin Panel", [
+          {
+            text: "Continue",
+            onPress: () => navigation.replace("AdminPanel"),
+          },
+        ]);
       } catch (error) {
         Alert.alert("Error", "Failed to create session. Please try again.");
       }
@@ -100,19 +79,6 @@ export default function AdminLoginScreen({ navigation }) {
         <Text style={styles.title}>TechEthica</Text>
         <Text style={styles.subtitle}>Admin Panel</Text>
         <Text style={styles.tagline}>Sunnah & Science Research Labs</Text>
-
-        {isOnline !== null && (
-          <View style={styles.statusBadge}>
-            <Text
-              style={[
-                styles.statusText,
-                isOnline ? styles.onlineText : styles.offlineText,
-              ]}
-            >
-              {isOnline ? "🟢 Firebase Connected" : "🔴 Offline Mode"}
-            </Text>
-          </View>
-        )}
       </View>
 
       <View style={styles.loginForm}>
@@ -157,7 +123,6 @@ export default function AdminLoginScreen({ navigation }) {
 
       <View style={styles.footer}>
         <Text style={styles.footerText}>TechEthica Management System v2.0</Text>
-        <Text style={styles.footerSubtext}>Firebase Cloud Sync Enabled</Text>
         <Text style={styles.footerSubtext}>
           Contact administrator for access credentials
         </Text>
@@ -177,16 +142,6 @@ const styles = StyleSheet.create({
     fontStyle: "italic",
     marginTop: 4,
   },
-  statusBadge: {
-    marginTop: 12,
-    backgroundColor: "rgba(255, 255, 255, 0.2)",
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 12,
-  },
-  statusText: { fontSize: 12, fontWeight: "600" },
-  onlineText: { color: "#4CAF50" },
-  offlineText: { color: "#FF9800" },
   loginForm: { flex: 1, padding: 32, justifyContent: "center" },
   formTitle: {
     fontSize: 24,

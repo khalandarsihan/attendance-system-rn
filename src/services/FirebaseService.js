@@ -1,4 +1,4 @@
-// src/services/FirebaseService.js - Enhanced with Subject Assignment Support (Fixed)
+// src/services/FirebaseService.js - Production Ready (No Console Logs)
 import {
   ref,
   set,
@@ -18,11 +18,9 @@ class FirebaseService {
     try {
       const subjectsRef = ref(database, "subjects");
       await set(subjectsRef, subjects);
-      // Also save locally for offline access
       await AsyncStorage.setItem("subjects", JSON.stringify(subjects));
       return { success: true };
     } catch (error) {
-      console.error("Error syncing subjects:", error);
       return { success: false, error };
     }
   }
@@ -34,17 +32,13 @@ class FirebaseService {
 
       if (snapshot.exists()) {
         const subjects = snapshot.val();
-        // Save locally for offline access
         await AsyncStorage.setItem("subjects", JSON.stringify(subjects));
         return subjects;
       }
 
-      // Try to get from local storage if Firebase fails
       const localSubjects = await AsyncStorage.getItem("subjects");
       return localSubjects ? JSON.parse(localSubjects) : [];
     } catch (error) {
-      console.error("Error getting subjects:", error);
-      // Fallback to local storage
       const localSubjects = await AsyncStorage.getItem("subjects");
       return localSubjects ? JSON.parse(localSubjects) : [];
     }
@@ -55,11 +49,9 @@ class FirebaseService {
     try {
       const studentsRef = ref(database, "students");
       await set(studentsRef, students);
-      // Also save locally for offline access
       await AsyncStorage.setItem("students", JSON.stringify(students));
       return { success: true };
     } catch (error) {
-      console.error("Error syncing students:", error);
       return { success: false, error };
     }
   }
@@ -71,12 +63,10 @@ class FirebaseService {
 
       if (snapshot.exists()) {
         const students = snapshot.val();
-        // Ensure all students have subjects array
         const normalizedStudents = students.map((student) => ({
           ...student,
           subjects: student.subjects || [],
         }));
-        // Save locally for offline access
         await AsyncStorage.setItem(
           "students",
           JSON.stringify(normalizedStudents)
@@ -84,11 +74,9 @@ class FirebaseService {
         return normalizedStudents;
       }
 
-      // Try to get from local storage if Firebase fails
       const localStudents = await AsyncStorage.getItem("students");
       if (localStudents) {
         const students = JSON.parse(localStudents);
-        // Ensure all students have subjects array
         return students.map((student) => ({
           ...student,
           subjects: student.subjects || [],
@@ -96,8 +84,6 @@ class FirebaseService {
       }
       return [];
     } catch (error) {
-      console.error("Error getting students:", error);
-      // Fallback to local storage
       const localStudents = await AsyncStorage.getItem("students");
       if (localStudents) {
         const students = JSON.parse(localStudents);
@@ -118,7 +104,6 @@ class FirebaseService {
         (student) => student.subjects && student.subjects.includes(subjectId)
       );
     } catch (error) {
-      console.error("Error getting students for subject:", error);
       return [];
     }
   }
@@ -138,7 +123,6 @@ class FirebaseService {
         student.subjects.includes(subject.id)
       );
     } catch (error) {
-      console.error("Error getting subjects for student:", error);
       return [];
     }
   }
@@ -159,7 +143,6 @@ class FirebaseService {
 
       return await this.syncStudents(updatedStudents);
     } catch (error) {
-      console.error("Error updating student subjects:", error);
       return { success: false, error };
     }
   }
@@ -184,7 +167,6 @@ class FirebaseService {
 
       return await this.syncStudents(updatedStudents);
     } catch (error) {
-      console.error("Error bulk assigning students to subject:", error);
       return { success: false, error };
     }
   }
@@ -207,7 +189,6 @@ class FirebaseService {
 
       return await this.syncStudents(updatedStudents);
     } catch (error) {
-      console.error("Error removing students from subject:", error);
       return { success: false, error };
     }
   }
@@ -217,11 +198,9 @@ class FirebaseService {
     try {
       const { date, subjectId } = attendanceData;
 
-      // Validate that students in attendance are actually enrolled in the subject
       const enrolledStudents = await this.getStudentsForSubject(subjectId);
       const enrolledStudentIds = enrolledStudents.map((s) => s.id);
 
-      // Filter attendance to only include enrolled students
       const validAttendance = {};
       Object.entries(attendanceData.attendance).forEach(
         ([studentId, attendance]) => {
@@ -241,7 +220,6 @@ class FirebaseService {
       const attendanceRef = ref(database, `attendance/${date}/${subjectId}`);
       await set(attendanceRef, filteredAttendanceData);
 
-      // Also save to attendance logs
       const logsRef = ref(database, "attendanceLogs");
       const snapshot = await get(logsRef);
       let logs = [];
@@ -250,22 +228,16 @@ class FirebaseService {
         logs = snapshot.val() || [];
       }
 
-      // Remove existing log for same date and subject
       logs = logs.filter(
         (log) => !(log.date === date && log.subjectId === subjectId)
       );
       logs.push(filteredAttendanceData);
 
       await set(logsRef, logs);
-
-      // Save locally for offline access
       await AsyncStorage.setItem("attendanceLogs", JSON.stringify(logs));
 
       return { success: true };
     } catch (error) {
-      console.error("Error saving attendance:", error);
-
-      // Save locally if Firebase fails
       try {
         const localLogs = await AsyncStorage.getItem("attendanceLogs");
         let logs = localLogs ? JSON.parse(localLogs) : [];
@@ -298,23 +270,17 @@ class FirebaseService {
       if (snapshot.exists()) {
         logs = snapshot.val() || [];
       } else {
-        // Try local storage
         const localLogs = await AsyncStorage.getItem("attendanceLogs");
         logs = localLogs ? JSON.parse(localLogs) : [];
       }
 
-      // Filter by faculty if specified
       if (facultyCode) {
         logs = logs.filter((log) => log.faculty === facultyCode);
       }
 
-      // Save locally
       await AsyncStorage.setItem("attendanceLogs", JSON.stringify(logs));
-
       return logs;
     } catch (error) {
-      console.error("Error getting attendance logs:", error);
-      // Fallback to local storage
       const localLogs = await AsyncStorage.getItem("attendanceLogs");
       let logs = localLogs ? JSON.parse(localLogs) : [];
 
@@ -337,7 +303,6 @@ class FirebaseService {
 
       return {};
     } catch (error) {
-      console.error("Error getting attendance for date:", error);
       return {};
     }
   }
@@ -358,7 +323,6 @@ class FirebaseService {
     const studentsRef = ref(database, "students");
     const unsubscribe = onValue(studentsRef, (snapshot) => {
       const students = snapshot.val() || [];
-      // Ensure all students have subjects array
       const normalizedStudents = students.map((student) => ({
         ...student,
         subjects: student.subjects || [],
@@ -423,7 +387,6 @@ class FirebaseService {
 
       return stats;
     } catch (error) {
-      console.error("Error getting enrollment stats:", error);
       return [];
     }
   }
@@ -457,7 +420,6 @@ class FirebaseService {
 
       return stats.sort((a, b) => b.enrolledSubjects - a.enrolledSubjects);
     } catch (error) {
-      console.error("Error getting student enrollment stats:", error);
       return [];
     }
   }
@@ -481,14 +443,12 @@ class FirebaseService {
       });
 
       if (migrationNeeded) {
-        console.log("Migrating students to new format...");
         await this.syncStudents(migratedStudents);
         return { success: true, migrated: true };
       }
 
       return { success: true, migrated: false };
     } catch (error) {
-      console.error("Error migrating students:", error);
       return { success: false, error };
     }
   }
@@ -523,14 +483,12 @@ class FirebaseService {
       });
 
       if (cleanupNeeded) {
-        console.log("Cleaning up orphaned enrollments...");
         await this.syncStudents(cleanedStudents);
         return { success: true, cleaned: true };
       }
 
       return { success: true, cleaned: false };
     } catch (error) {
-      console.error("Error cleaning up enrollments:", error);
       return { success: false, error };
     }
   }
@@ -538,8 +496,6 @@ class FirebaseService {
   // Sync pending offline data
   async syncPendingData() {
     try {
-      // This would sync any pending data that was saved offline
-      // For now, we'll just ensure local data is synced
       const subjects = await AsyncStorage.getItem("subjects");
       const students = await AsyncStorage.getItem("students");
       const logs = await AsyncStorage.getItem("attendanceLogs");
@@ -552,7 +508,6 @@ class FirebaseService {
 
       if (students) {
         const studentData = JSON.parse(students);
-        // Ensure all students have subjects array during sync
         const normalizedStudents = studentData.map((student) => ({
           ...student,
           subjects: student.subjects || [],
@@ -566,24 +521,91 @@ class FirebaseService {
       }
 
       await Promise.all(promises);
-
-      // Run migration and cleanup
       await this.migrateStudentsToNewFormat();
       await this.cleanupOrphanedEnrollments();
 
       return { success: true };
     } catch (error) {
-      console.error("Error syncing pending data:", error);
       return { success: false, error };
     }
   }
 
-  // Check Firebase connection
+  // Check Firebase connection - Silent operation
   async checkConnection() {
     try {
+      const subjectsRef = ref(database, "subjects");
+      const snapshot = await get(subjectsRef);
+
+      if (snapshot.exists() && snapshot.val()) {
+        return true;
+      }
+
+      const studentsRef = ref(database, "students");
+      const studentsSnapshot = await get(studentsRef);
+
+      if (studentsSnapshot.exists() && studentsSnapshot.val()) {
+        return true;
+      }
+    } catch (readError) {
+      // Silent failure
+    }
+
+    try {
       const connectedRef = ref(database, ".info/connected");
-      const snapshot = await get(connectedRef);
-      return snapshot.val() === true;
+      const connectedSnapshot = await get(connectedRef);
+      const isConnected = connectedSnapshot.val() === true;
+
+      if (isConnected) {
+        return true;
+      }
+    } catch (infoError) {
+      // Silent failure
+    }
+
+    try {
+      const testRef = ref(database, "connectionTest");
+      await set(testRef, {
+        timestamp: new Date().toISOString(),
+        test: true,
+      });
+
+      const testSnapshot = await get(testRef);
+      if (testSnapshot.exists()) {
+        await set(testRef, null);
+        return true;
+      }
+    } catch (writeError) {
+      // Silent failure
+    }
+
+    return false;
+  }
+
+  // Alternative simple connection check
+  async checkConnectionSimple() {
+    try {
+      const subjectsRef = ref(database, "subjects");
+      await get(subjectsRef);
+      return true;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  // Force online check
+  async forceOnlineCheck() {
+    try {
+      const promises = [
+        get(ref(database, "subjects")),
+        get(ref(database, "students")),
+      ];
+
+      const results = await Promise.allSettled(promises);
+      const successCount = results.filter(
+        (r) => r.status === "fulfilled"
+      ).length;
+
+      return successCount > 0;
     } catch (error) {
       return false;
     }
@@ -601,7 +623,6 @@ class FirebaseService {
         email: student.email,
       }));
     } catch (error) {
-      console.error("Error getting valid students for attendance:", error);
       return [];
     }
   }
@@ -638,7 +659,6 @@ class FirebaseService {
         },
       };
     } catch (error) {
-      console.error("Error exporting complete data:", error);
       return null;
     }
   }
@@ -654,9 +674,7 @@ class FirebaseService {
 
       const issues = [];
       const validSubjectIds = subjects.map((s) => s.id);
-      const validStudentIds = students.map((s) => s.id);
 
-      // Check for orphaned student enrollments
       students.forEach((student) => {
         if (student.subjects) {
           const invalidSubjects = student.subjects.filter(
@@ -685,7 +703,6 @@ class FirebaseService {
         },
       };
     } catch (error) {
-      console.error("Error validating data integrity:", error);
       return { success: false, error: error.message };
     }
   }
